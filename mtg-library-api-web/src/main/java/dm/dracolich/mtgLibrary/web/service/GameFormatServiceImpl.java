@@ -36,7 +36,12 @@ public class GameFormatServiceImpl implements GameFormatService {
         // A failure is not kept: the next request asks again.
         this.codesWithLegality = Flux.fromArray(Format.values())
                 .map(Format::name)
-                .filterWhen(code -> template.exists(Query.query(Criteria.where("legalities." + code).exists(true)), CardEntity.class))
+                // Not filterWhen, which asks for every format before it passes on an error: with the
+                // database unreachable that is one timeout after another.
+                .concatMap(code -> template
+                        .exists(Query.query(Criteria.where("legalities." + code).exists(true)), CardEntity.class)
+                        .filter(Boolean::booleanValue)
+                        .map(known -> code))
                 .collect(Collectors.toUnmodifiableSet())
                 .cache(codes -> KEPT, error -> Duration.ZERO, () -> Duration.ZERO);
     }

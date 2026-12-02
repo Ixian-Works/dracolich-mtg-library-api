@@ -13,14 +13,24 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.context.annotation.AnnotationConfigApplicationContext;
+import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.data.mongodb.core.ReactiveMongoTemplate;
+import org.springframework.data.mongodb.core.query.Query;
 import reactor.core.publisher.Flux;
+import reactor.core.publisher.Mono;
 import reactor.test.scheduler.VirtualTimeScheduler;
 
 import java.time.Duration;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 /** Whether a format has legality data, from the cards a real database holds. */
 class GameFormatLegalityTest {
@@ -86,5 +96,21 @@ class GameFormatLegalityTest {
         } finally {
             VirtualTimeScheduler.reset();
         }
+    }
+
+    @Test
+    void aFailureIsPassedOnAtTheFirstFormatAndNotKept() {
+        ReactiveMongoTemplate template = mock(ReactiveMongoTemplate.class);
+        when(template.exists(any(Query.class), eq(CardEntity.class)))
+                .thenReturn(Mono.error(new DataAccessResourceFailureException("unreachable")));
+        GameFormatServiceImpl service = new GameFormatServiceImpl(context.getBean(GameFormatRepository.class),
+                context.getBean(GameFormatMapper.class), template);
+
+        assertThatThrownBy(() -> service.fetchAllFormats().blockLast(WAIT))
+                .isInstanceOf(DataAccessResourceFailureException.class);
+        verify(template, times(1)).exists(any(Query.class), eq(CardEntity.class));
+
+        when(template.exists(any(Query.class), eq(CardEntity.class))).thenReturn(Mono.just(true));
+        assertThat(known(service)).doesNotContainValue(false);
     }
 }
