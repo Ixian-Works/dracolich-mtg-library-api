@@ -285,6 +285,9 @@ public class ScryfallSeeder {
             defaultFace = mapCardFaceFromTopLevel(dto);
         }
 
+        CopyLimit copyLimit = CopyLimit.of(defaultFace.getOracleText(),
+                flippedFace != null ? flippedFace.getOracleText() : null);
+
         List<RelatedCardPartEntity> allParts = null;
         if (dto.allParts() != null) {
             allParts = dto.allParts().stream()
@@ -301,6 +304,8 @@ public class ScryfallSeeder {
                 .legalities(parseLegalities(dto.legalities()))
                 .layout(dto.layout())
                 .reserved(dto.reserved())
+                .anyNumberInDeck(copyLimit.anyNumber())
+                .maxInDeck(copyLimit.max())
                 .firstReleaseDate(parseDate(dto.releasedAt()))
                 .edhrecRank(dto.edhrecRank())
                 .pennyRank(dto.pennyRank())

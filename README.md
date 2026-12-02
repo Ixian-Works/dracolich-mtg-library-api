@@ -110,6 +110,13 @@ then a whole word of it, the start of the name, the start of a word, anywhere), 
 Without either, cards come in storage order. Every order ends on the card's id, so paging never repeats
 or skips a card.
 
+**A card's own copy limit.** When a card's rules text says how many copies a deck may hold, the card
+carries it: `any_number_in_deck: true`, or `max_in_deck` with the number. Two wordings are read, on
+either face: "A deck can have any number of cards named ..." (Relentless Rats) and "A deck can have up
+to seven cards named ..." (Seven Dwarves), with the number as a word up to twenty or in digits. Other
+cards, basic lands included, carry neither field. It is worked out at import, so existing cards gain
+it on the next `POST /sync`.
+
 **Rarity and set** filter the printing the import keeps for each card (Scryfall's `oracle_cards`, one
 printing per card), so a set search finds the cards whose kept printing is in that set. `set_code` is
 case-insensitive. Cards imported before these filters existed need a `POST /sync` to gain the fields.
