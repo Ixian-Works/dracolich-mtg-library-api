@@ -130,7 +130,7 @@ public class ScryfallSeeder {
                 });
     }
 
-    private Mono<Void> processCards(List<ScryfallCardDto> scryfallCards) {
+    Mono<Void> processCards(List<ScryfallCardDto> scryfallCards) {
         logUnknownFormats(scryfallCards);
         // 1. Discover and persist lookup entities
         return persistLayouts(scryfallCards)
