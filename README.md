@@ -127,6 +127,10 @@ case-insensitive. Cards imported before these filters existed need a `POST /sync
 | Method | Endpoint | Description |
 |--------|----------|-------------|
 | `GET` | `/formats/` | Fetch all game formats |
+| `GET` | `/formats/{code}` | Fetch one format (e.g., `STANDARD_BRAWL`) |
+
+Each format says in `legality_known` whether any card the library holds has a legality in it. It is worked
+out from the cards and kept for a minute, so an import shows within that.
 
 ### Symbols
 
