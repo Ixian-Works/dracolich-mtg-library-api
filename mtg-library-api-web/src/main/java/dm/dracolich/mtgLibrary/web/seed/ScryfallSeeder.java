@@ -131,6 +131,7 @@ public class ScryfallSeeder {
     }
 
     private Mono<Void> processCards(List<ScryfallCardDto> scryfallCards) {
+        logUnknownFormats(scryfallCards);
         // 1. Discover and persist lookup entities
         return persistLayouts(scryfallCards)
                 .then(persistFrameEffects(scryfallCards))
@@ -162,6 +163,14 @@ public class ScryfallSeeder {
                             });
                 })
                 .then();
+    }
+
+    /** Once per import, so that a format Scryfall adds or renames isn't dropped in silence. */
+    private static void logUnknownFormats(List<ScryfallCardDto> cards) {
+        Map<String, Long> unknown = FormatLegalities.unknownKeys(cards.stream().map(ScryfallCardDto::legalities).toList());
+        if (!unknown.isEmpty()) {
+            log.warn("Legalities not imported, because no format has their key (key=cards): {}", unknown);
+        }
     }
 
     // -----------------------------------------------------------------------
@@ -298,7 +307,7 @@ public class ScryfallSeeder {
                 .rarity(parseEnum(Rarity.class, dto.rarity()))
                 .setCode(dto.setCode() != null ? dto.setCode().toLowerCase(Locale.ROOT) : null)
                 .keywords(dto.keywords() != null ? new LinkedHashSet<>(dto.keywords()) : null)
-                .legalities(parseLegalities(dto.legalities()))
+                .legalities(FormatLegalities.read(dto.legalities()))
                 .layout(dto.layout())
                 .reserved(dto.reserved())
                 .firstReleaseDate(parseDate(dto.releasedAt()))
@@ -562,19 +571,6 @@ public class ScryfallSeeder {
                 .map(code -> parseEnum(Color.class, code))
                 .filter(Objects::nonNull)
                 .collect(Collectors.toCollection(LinkedHashSet::new));
-    }
-
-    private Map<Format, Legality> parseLegalities(Map<String, String> raw) {
-        if (raw == null) return Map.of();
-        Map<Format, Legality> result = new LinkedHashMap<>();
-        for (Map.Entry<String, String> entry : raw.entrySet()) {
-            Format format = parseEnum(Format.class, entry.getKey());
-            Legality legality = parseEnum(Legality.class, entry.getValue());
-            if (format != null && legality != null) {
-                result.put(format, legality);
-            }
-        }
-        return result;
     }
 
     private <E extends Enum<E>> E parseEnum(Class<E> enumClass, String value) {
