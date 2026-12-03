@@ -233,6 +233,21 @@ class SyncServiceTest {
     }
 
     @Test
+    void aLeaseGivenBackIsFreeAtOnceAlsoOnAReplicaWhoseClockIsBehind() {
+        SyncLock lock = new SyncLock(template);
+        assertThat(lock.acquire().block(WAIT)).isTrue();
+
+        lock.release().block(WAIT);
+
+        // With an end in it, even one that is now, a reader in the same millisecond or behind it sees it held.
+        assertThat(template.findById(SyncLock.KEY, Document.class, SyncLock.COLLECTION).block(WAIT).get("until")).isNull();
+        for (int i = 0; i < 300; i++) {
+            assertThat(lock.acquire().block(WAIT)).as("time %s", i).isTrue();
+            lock.release().block(WAIT);
+        }
+    }
+
+    @Test
     void twoSyncsInOneProcessCantBothStart() {
         Sinks.One<ScryfallRulingDto> gate = Sinks.one();
         rulings.set(gate.asMono().flux());

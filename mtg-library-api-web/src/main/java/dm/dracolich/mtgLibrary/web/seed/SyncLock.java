@@ -48,10 +48,10 @@ public class SyncLock {
                 .onErrorResume(DuplicateKeyException.class, e -> Mono.just(false));
     }
 
-    /** Gives the lease back, if this process holds it. */
+    /** Gives the lease back, if this process holds it. With no end in it, it is free whatever the next reader's clock says. */
     public Mono<Void> release() {
         return mongoTemplate.updateFirst(Query.query(Criteria.where("_id").is(KEY).and("holder").is(holder)),
-                        new Update().set("until", Instant.now()), COLLECTION)
+                        new Update().unset("until"), COLLECTION)
                 .map(UpdateResult::getModifiedCount)
                 .then();
     }
