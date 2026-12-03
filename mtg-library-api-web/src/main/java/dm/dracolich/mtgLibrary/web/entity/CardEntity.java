@@ -47,6 +47,12 @@ public class CardEntity {
     private Rarity rarity;
     @Field("set_code")
     private String setCode;
+    // Whether the card can be a Commander deck's commander, and the tokens of what it can be paired
+    // with (see seed/CommanderRules). Worked out at import; null on cards imported before they
+    // existed, until the next sync.
+    @Field("can_be_commander")
+    private Boolean canBeCommander;
+    private Set<String> pairings;
     // The imported printing's collector number, and the number inside it for ordering a set's cards
     // (see CollectorNumbers). Null on cards imported before they existed, until the next sync.
     @Field("collector_number")
