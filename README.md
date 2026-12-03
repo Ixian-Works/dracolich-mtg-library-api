@@ -175,6 +175,13 @@ Card data is sourced from [Scryfall](https://scryfall.com/docs/api) bulk data ex
 - Game formats
 - Art properties
 
+**Legality per format** is read by a table of Scryfall's own keys (`FormatLegalities`). A key it doesn't
+know is left out, and each import logs those keys once, by name, with the number of cards that carry them.
+
+- Cards imported before `STANDARD_BRAWL`, `PAUPER_COMMANDER` and `PRE_DH` were read gain those legalities
+  on the next full sync. That is `POST /sync`, or a scheduled one that finds a newer file at Scryfall.
+- No card has a legality in `EXPLORER` or `HISTORIC_BRAWL`: Scryfall publishes none.
+
 ## Module Structure
 
 | Module | Purpose |
