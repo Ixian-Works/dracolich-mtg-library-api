@@ -34,4 +34,10 @@ public class GameFormatDto {
     private Integer maxCopies;
     private Boolean digital;
     private Boolean active;
+    /**
+     * Whether any card the library holds has a legality in this format. Where none has, nobody can say
+     * if a card may be played in it.
+     */
+    @JsonProperty("legality_known")
+    private Boolean legalityKnown;
 }

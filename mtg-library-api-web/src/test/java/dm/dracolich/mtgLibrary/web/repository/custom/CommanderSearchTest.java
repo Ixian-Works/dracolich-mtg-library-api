@@ -124,4 +124,13 @@ class CommanderSearchTest {
         assertThat(error).isInstanceOf(ResponseException.class);
         assertThat(((ResponseException) error).getHttpStatus()).isEqualTo(HttpStatus.NOT_FOUND);
     }
+
+    @Test
+    void collectorNumberWithoutASetIsA400BesideACommanderToo() {
+        Throwable error = catchThrowable(() ->
+                cards.findByFilters(null, beside("no-such-card"), List.of("collector_number"), 0, 50).block(WAIT));
+
+        // Before the commander is read: an unknown one would be a 404.
+        assertThat(((ResponseException) error).getHttpStatus()).isEqualTo(HttpStatus.BAD_REQUEST);
+    }
 }

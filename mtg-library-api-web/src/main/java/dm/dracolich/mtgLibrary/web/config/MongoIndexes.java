@@ -54,7 +54,17 @@ public class MongoIndexes {
                         .named("idx_first_release_date_id"),
                 // The commander picker: cards that can be a commander, and what they pair with.
                 new Index().on("can_be_commander", Sort.Direction.ASC).on("pairings", Sort.Direction.ASC)
-                        .named("idx_commander_pairings")));
+                        .named("idx_commander_pairings"),
+                // A set's cards in collector-number order.
+                new Index().on("set_code", Sort.Direction.ASC).on("collector_order", Sort.Direction.ASC)
+                        .on("collector_number", Sort.Direction.ASC).on("_id", Sort.Direction.ASC)
+                        .named("idx_set_collector_number")),
+                CollectionSetEntity.class, List.of(
+                // Set search newest first, the default, and by name.
+                new Index().on("release_date", Sort.Direction.DESC).on("_id", Sort.Direction.ASC)
+                        .named("idx_release_date_id"),
+                new Index().on("name", Sort.Direction.ASC).on("_id", Sort.Direction.ASC)
+                        .named("idx_set_name_id")));
     }
 
     /** Every index to create, by entity: the annotated ones, then the extra ones. */

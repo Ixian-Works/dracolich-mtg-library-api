@@ -103,8 +103,8 @@ name filtering.
 **Paging.** `page` defaults to 0 and `size` to 20, on card, set and subtype searches. `size` runs
 from 1 to 100 and `page` from 0; anything else is a 400, `DMD046`. A page loads its cards' art in one query.
 
-**Order.** `sort=<key>[,asc|desc]`, repeatable, with the keys `name`, `first_release_date`,
-`mana_value` and `edhrec_rank` (lower is more played; unranked cards come last). Any other value is a
+**Order.** `sort=<key>[,asc|desc]`, repeatable (a single `sort=name,desc` and `sort=name&sort=desc` read the same), with the keys `name`, `first_release_date`,
+`mana_value`, `edhrec_rank` (lower is more played; unranked cards come last) and `collector_number`. Any other value is a
 400, `DMD045`. Without `sort`, a search with a name lists the best name matches first (the whole name,
 then a whole word of it, the start of the name, the start of a word, anywhere), then the most played.
 Without either, cards come in storage order. Every order ends on the card's id, so paging never repeats
@@ -140,6 +140,13 @@ The kinds are read from the card's keywords, from "Partner with" and "Partner—
 face's text, and from its type line. Not covered yet: rules that limit a pairing by colour, and cards
 that grant a pairing to others.
 
+**Collector numbers** aren't plain numbers (`12`, `12a`, `★12`, `A-12`, `12★`). `sort=collector_number`
+orders by the first run of digits in the number, then by the number as text, so within one number
+the plain one comes first, then letters, then other marks: `2`, `12`, `12a`, `A-12`, `★12`, `13`, `100`.
+A number with no digits, or a card with none, comes after every numbered card. It needs a `set_code`
+filter, where an index serves it; without one it is a 400, `DMD045`. Cards imported before this existed have no collector number until
+the next `POST /sync`, and sort first meanwhile.
+
 **Rarity and set** filter the printing the import keeps for each card (Scryfall's `oracle_cards`, one
 printing per card), so a set search finds the cards whose kept printing is in that set. `set_code` is
 case-insensitive. Cards imported before these filters existed need a `POST /sync` to gain the fields.
@@ -152,11 +159,20 @@ case-insensitive. Cards imported before these filters existed need a `POST /sync
 | `GET` | `/sets?code={code}` | Fetch set by code (e.g., `MH3`) |
 | `POST` | `/sets/search?page=0&size=10` | Search sets with filters (paginated) |
 
+Set search is **newest release first** by default; a set with no release date comes last.
+`sort=release_date[,asc|desc]` (descending unless `,asc`) or `sort=name[,asc|desc]` (A to Z unless
+`,desc`) choose the order; any other value is a 400, `DMD045`. Each order has an index and ends on
+the set's id, so paging never repeats or skips a set.
+
 ### Formats
 
 | Method | Endpoint | Description |
 |--------|----------|-------------|
 | `GET` | `/formats/` | Fetch all game formats |
+| `GET` | `/formats/{code}` | Fetch one format (e.g., `STANDARD_BRAWL`) |
+
+Each format says in `legality_known` whether any card the library holds has a legality in it. It is worked
+out from the cards and kept for a minute, so an import shows within that.
 
 ### Symbols
 
@@ -190,7 +206,28 @@ case-insensitive. Cards imported before these filters existed need a `POST /sync
 
 | Method | Endpoint | Description |
 |--------|----------|-------------|
-| `POST` | `/sync` | Trigger Scryfall bulk data sync |
+| `POST` | `/sync` | Run a Scryfall sync now, whether or not Scryfall's files changed. 409 while one is running here or in another replica. |
+
+**When the library syncs.** At startup when there are no cards; every day at 04:30 UTC
+(`dracolich.sync.cron`, a Spring cron expression; `"-"` turns the schedule off); and on `POST /sync`.
+A scheduled run does nothing, and logs "Scryfall's files haven't changed since the last sync", when
+Scryfall's `oracle_cards` and `rulings` files have the same `updated_at` as at the last successful run.
+
+**One at a time.** Every run takes a lease in MongoDB (`sync_lock`, two hours), so with several
+replicas only one syncs; a replica that dies mid-sync lets the lease run out. Within one process a
+second sync is refused at once.
+
+**Records.** Each run, and each skip, is a document in `sync_runs`: why it ran, when it started and
+ended, Scryfall's `updated_at` for both files, how many sets, symbols, cards and rulings it wrote, how
+many stored cards Scryfall no longer has (kept, never deleted, and logged), and the error if it
+failed. Whether anything changed is judged against the last success in `sync_runs`, read once the
+lease is held, so it counts every replica's runs. A run cut off part way (its process died, or the
+caller of `POST /sync` went away) stays `RUNNING` until the next run marks it failed. The last
+successful run is under `scryfallSync` in the `info` actuator endpoint, refreshed from the database
+every five minutes.
+
+**Rulings during a sync.** They are written to `rulings_next` and swapped in with one rename, so
+`rulings` is never empty while a sync runs, and a sync that fails part way leaves the old ones.
 
 ## Data Source
 
@@ -204,6 +241,13 @@ Card data is sourced from [Scryfall](https://scryfall.com/docs/api) bulk data ex
 - Subtypes
 - Game formats
 - Art properties
+
+**Legality per format** is read by a table of Scryfall's own keys (`FormatLegalities`). A key it doesn't
+know is left out, and each import logs those keys once, by name, with the number of cards that carry them.
+
+- Cards imported before `STANDARD_BRAWL`, `PAUPER_COMMANDER` and `PRE_DH` were read gain those legalities
+  on the next full sync. That is `POST /sync`, or a scheduled one that finds a newer file at Scryfall.
+- No card has a legality in `EXPLORER` or `HISTORIC_BRAWL`: Scryfall publishes none.
 
 ## Module Structure
 
