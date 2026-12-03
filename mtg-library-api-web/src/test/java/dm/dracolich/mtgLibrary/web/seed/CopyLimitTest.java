@@ -12,6 +12,7 @@ import org.mapstruct.factory.Mappers;
 import org.springframework.test.util.ReflectionTestUtils;
 import tools.jackson.databind.json.JsonMapper;
 
+import java.util.List;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -59,6 +60,17 @@ class CopyLimitTest {
         Map<?, ?> wire = json.convertValue(dto, Map.class);
         assertThat(wire.get("any_number_in_deck")).isEqualTo(true);
         assertThat(wire.get("max_in_deck")).isEqualTo(7);
+    }
+
+    @Test
+    void theImportReadsTheSecondFaceToo() {
+        ScryfallCardDto card = json.readValue(json.writeValueAsString(Map.of("oracle_id", "o", "name", "Front // Back",
+                "layout", "transform", "card_faces", List.of(
+                        Map.of("name", "Front", "type_line", "Creature", "oracle_text", "Flying"),
+                        Map.of("name", "Back", "type_line", "Creature",
+                                "oracle_text", "A deck can have up to nine cards named Back.")))), ScryfallCardDto.class);
+
+        assertThat(mock(ScryfallSeeder.class, CALLS_REAL_METHODS).mapCard(card).getMaxInDeck()).isEqualTo(9);
     }
 
     private CardEntity imported(String name, String text) {
