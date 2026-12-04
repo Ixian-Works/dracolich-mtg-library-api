@@ -106,7 +106,7 @@ public class SyncService {
 
     private Mono<SyncRunEntity> skippedLocked(Trigger trigger) {
         log.info("A Scryfall sync is already running in another replica; this {} run does nothing.", trigger);
-        return record(skipped(trigger, Outcome.SKIPPED_LOCKED, null, null));
+        return record(skipped(trigger, Outcome.SKIPPED_LOCKED, null));
     }
 
     private Mono<SyncRunEntity> runHolding(Trigger trigger, boolean force) {
@@ -118,9 +118,9 @@ public class SyncService {
                 .then(files())
                 .flatMap(files -> {
             if (!force && unchanged(files)) {
-                log.info("Scryfall's files haven't changed since the last sync (cards {}, rulings {}); this {} run does nothing.",
-                        files.cards(), files.rulings(), trigger);
-                return record(skipped(trigger, Outcome.SKIPPED_UNCHANGED, files.cards(), files.rulings()));
+                log.info("Scryfall's files haven't changed since the last sync (cards {}, printings {}, rulings {}); this {} run does nothing.",
+                        files.cards(), files.printings(), files.rulings(), trigger);
+                return record(skipped(trigger, Outcome.SKIPPED_UNCHANGED, files));
             }
             return syncAndRecord(trigger, files);
         });
@@ -131,12 +131,14 @@ public class SyncService {
         return lastSuccess.get();
     }
 
-    record Files(String cards, String rulings) { }
+    /** Scryfall's {@code updated_at} for each bulk file a sync reads. */
+    record Files(String cards, String printings, String rulings) { }
 
     private Mono<Files> files() {
         return scryfallClient.getBulkDataList().map(list -> {
             List<ScryfallBulkDataDto> data = list.data() != null ? list.data() : List.of();
-            return new Files(updatedAt(data, "oracle_cards"), updatedAt(data, "rulings"));
+            return new Files(updatedAt(data, "oracle_cards"), updatedAt(data, "default_cards"),
+                    updatedAt(data, "rulings"));
         });
     }
 
@@ -146,15 +148,18 @@ public class SyncService {
     }
 
     private boolean unchanged(Files files) {
+        // A success recorded before printings were imported has no printings file, so the first
+        // scheduled run after that change imports them.
         SyncRunEntity last = lastSuccess.get();
         return last != null && files.cards() != null && files.cards().equals(last.getCardsFile())
+                && files.printings() != null && files.printings().equals(last.getPrintingsFile())
                 && files.rulings() != null && files.rulings().equals(last.getRulingsFile());
     }
 
     private Mono<SyncRunEntity> syncAndRecord(Trigger trigger, Files files) {
         SyncRunEntity run = SyncRunEntity.builder()
                 .trigger(trigger).outcome(Outcome.RUNNING).startedAt(Instant.now())
-                .cardsFile(files.cards()).rulingsFile(files.rulings())
+                .cardsFile(files.cards()).printingsFile(files.printings()).rulingsFile(files.rulings())
                 .build();
         return mongoTemplate.insert(run)
                 .flatMap(started -> seeder.sync()
@@ -181,10 +186,14 @@ public class SyncService {
                         }));
     }
 
-    private static SyncRunEntity skipped(Trigger trigger, Outcome outcome, String cardsFile, String rulingsFile) {
+    private static SyncRunEntity skipped(Trigger trigger, Outcome outcome, Files files) {
         Instant now = Instant.now();
-        return SyncRunEntity.builder().trigger(trigger).outcome(outcome).startedAt(now).endedAt(now)
-                .cardsFile(cardsFile).rulingsFile(rulingsFile).build();
+        SyncRunEntity.SyncRunEntityBuilder run = SyncRunEntity.builder().trigger(trigger).outcome(outcome)
+                .startedAt(now).endedAt(now);
+        if (files != null) {
+            run.cardsFile(files.cards()).printingsFile(files.printings()).rulingsFile(files.rulings());
+        }
+        return run.build();
     }
 
     private Mono<SyncRunEntity> record(SyncRunEntity run) {

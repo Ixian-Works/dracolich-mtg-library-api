@@ -77,4 +77,10 @@ public class CardEntity {
     private CardFaceEntity flippedFace;
     @Field("all_parts")
     private List<RelatedCardPartEntity> allParts;
+    // Scryfall's id for the printing whose art stands for the card in search and on its page. Set
+    // the first time the card is imported, to the printing oracle_cards names, and kept by later
+    // imports unless that printing is gone from Scryfall's files (see ScryfallSeeder). Null on
+    // cards imported before it existed, until the next sync.
+    @Field("default_printing_id")
+    private String defaultPrintingId;
 }

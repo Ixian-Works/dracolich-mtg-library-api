@@ -1,6 +1,6 @@
 # dracolich-mtg-library-api
 
-A reactive REST API for Magic: The Gathering card data, powered by Scryfall bulk data. Provides card search with filters, set browsing, format legality, symbols, rulings, and art properties for 90,000+ cards.
+A reactive REST API for Magic: The Gathering card data, powered by Scryfall bulk data. Provides card search with filters, set browsing, format legality, symbols, rulings, and every printing of about 39,000 cards.
 
 ## Prerequisites
 
@@ -117,6 +117,11 @@ the colour modes.
 **Paging.** `page` defaults to 0 and `size` to 20, on card, set and subtype searches. `size` runs
 from 1 to 100 and `page` from 0; anything else is a 400, `DMD046`. A page loads its cards' art in one query.
 
+**Art.** Every card in a search, by id or by name carries one `default_art`: its default printing. The
+first import of a card sets it to the printing Scryfall's `oracle_cards` names, and later imports keep
+it unless that printing has gone from `default_cards`. A card imported before default printings
+existed has none until the next sync, and shows its cheapest printing meanwhile.
+
 **Order.** `sort=<key>[,asc|desc]`, repeatable (a single `sort=name,desc` and `sort=name&sort=desc` read the same), with the keys `name`, `first_release_date`,
 `mana_value`, `edhrec_rank` (lower is more played; unranked cards come last) and `collector_number`. Any other value is a
 400, `DMD045`. Without `sort`, a search with a name lists the best name matches first (the whole name,
@@ -210,12 +215,25 @@ out from the cards and kept for a minute, so an import shows within that.
 | `GET` | `/subtypes?code={code}` | Fetch subtype by code |
 | `GET` | `/subtypes/search?page=0&size=20` | Browse subtypes (paginated) |
 
+### Printings
+
+| Method | Endpoint | Description |
+|--------|----------|-------------|
+| `GET` | `/cards/{id}/printings?page=0&size=20` | A card's printings, newest first (release date, then set code, then collector number in collector order). Paged as search is (`DMD046`); an unknown card is a 404, `DMD021` |
+| `GET` | `/printings/{id}` | One printing, by Scryfall's id for it, which stays the same from one import to the next. 404, `DMD021`, if unknown |
+
+A printing has `id`, `card_id`, `set` (`code`, `name`, `icon_svg_uri`), `collector_number`,
+`release_date`, `rarity`, `lang`, `artist` and `face_artists`, `image_uris` and `face_image_uris`,
+`prices`, `finishes`, `frame_effects`, `promo_types`, `full_art`, `textless` and `digital_only`.
+The printings are Scryfall's `default_cards`: every printing in English, or in its printed language
+where there is no English one.
+
 ### Art Properties
 
 | Method | Endpoint | Description |
 |--------|----------|-------------|
 | `GET` | `/art-properties/{id}` | Fetch art property by ID |
-| `GET` | `/art-properties?card_id={cardId}` | Fetch all printings/art for a card |
+| `GET` | `/art-properties?card_id={cardId}` | Fetch all printings/art for a card, unpaged. `/cards/{id}/printings` pages them |
 
 ### Rulings
 
@@ -232,14 +250,16 @@ out from the cards and kept for a minute, so an import shows within that.
 **When the library syncs.** At startup when there are no cards; every day at 04:30 UTC
 (`dracolich.sync.cron`, a Spring cron expression; `"-"` turns the schedule off); and on `POST /sync`.
 A scheduled run does nothing, and logs "Scryfall's files haven't changed since the last sync", when
-Scryfall's `oracle_cards` and `rulings` files have the same `updated_at` as at the last successful run.
+Scryfall's `oracle_cards`, `default_cards` and `rulings` files have the same `updated_at` as at the last
+successful run. A last success recorded before printings were imported has no `default_cards` time, so
+the next scheduled run after that change imports.
 
 **One at a time.** Every run takes a lease in MongoDB (`sync_lock`, two hours), so with several
 replicas only one syncs; a replica that dies mid-sync lets the lease run out. Within one process a
 second sync is refused at once.
 
 **Records.** Each run, and each skip, is a document in `sync_runs`: why it ran, when it started and
-ended, Scryfall's `updated_at` for both files, how many sets, symbols, cards and rulings it wrote, how
+ended, Scryfall's `updated_at` for the three files, how many sets, symbols, cards and rulings it wrote, how
 many stored cards Scryfall no longer has (kept, never deleted, and logged), and the error if it
 failed. Whether anything changed is judged against the last success in `sync_runs`, read once the
 lease is held, so it counts every replica's runs. A run cut off part way (its process died, or the
@@ -254,14 +274,26 @@ every five minutes.
 
 Card data is sourced from [Scryfall](https://scryfall.com/docs/api) bulk data exports. The sync endpoint triggers a full import of:
 
-- Cards (90,000+)
+- Cards, one per Oracle card, from `oracle_cards` (about 39,000)
+- Printings, stored as art properties, from `default_cards` (about 120,000)
 - Sets
 - Rulings
 - Symbols
 - Card layouts
 - Subtypes
 - Game formats
-- Art properties
+
+**How the import holds memory.** Both card files are gzipped JSON Lines, read one line at a time and
+only as fast as the writes take them: cards in batches of 500, printings in batches of 1,000, each
+batch one unordered bulk upsert, on `oracle_id` for cards and on `scryfall_id` for printings. Only
+small maps stay for the whole import (each card's id by `oracle_id`, each card's named printing, the
+printings seen). A full import of the files of 2026-12-04, with the pod's heap (`-Xmx1075m`), peaked
+at 210 MiB of heap and 487 MiB resident, and stored 85 MiB (396 MiB of data before compression) plus
+13 MiB of indexes. `FullImportMeasurement` in the tests repeats that measurement.
+
+**Printings that have gone.** A printing Scryfall's file no longer has is kept, as a card is, since a
+deck may name it; each import logs how many. A reversible card's printing has its `oracle_id` only on
+its faces, and is attached to its front face's card.
 
 **Legality per format** is read by a table of Scryfall's own keys (`FormatLegalities`). A key it doesn't
 know is left out, and each import logs those keys once, by name, with the number of cards that carry them.
@@ -321,8 +353,6 @@ dracolich-mtg-library-api/
 
 Tracked because they block the frontend:
 
-- **No `GET /cards/{id}/arts`** (or an `arts: []` array on the card detail response). Only
-  `defaultArt` ships, which blocks the art-version scroller in `dracolich-mtg-ui`.
 - **`GET /cards/{id}` swallows `/cards/search`** on some matches — the path variable route needs a
   regex constraint or to be declared after the literal routes.
 

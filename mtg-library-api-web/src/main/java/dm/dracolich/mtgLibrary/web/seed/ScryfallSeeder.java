@@ -11,6 +11,11 @@ import lombok.extern.slf4j.Slf4j;
 import com.mongodb.MongoNamespace;
 import com.mongodb.client.model.RenameCollectionOptions;
 import org.springframework.data.domain.Sort;
+import org.bson.Document;
+import org.bson.types.ObjectId;
+import org.springframework.data.mongodb.core.BulkOperations;
+import org.springframework.data.mongodb.core.FindAndReplaceOptions;
+import org.springframework.data.mongodb.core.ReactiveBulkOperations;
 import org.springframework.data.mongodb.core.ReactiveMongoTemplate;
 import org.springframework.data.mongodb.core.index.Index;
 import org.springframework.data.mongodb.core.query.Criteria;
@@ -105,92 +110,239 @@ public class ScryfallSeeder {
     }
 
     // -----------------------------------------------------------------------
-    // Step 3: Cards — bulk data download (oracle_cards or default_cards)
+    // Step 3: Cards and their printings — two bulk files, streamed
     //
-    // Each Scryfall card is FLAT. Your model splits it into:
+    // oracle_cards holds one printing per card and is the source of the cards. default_cards holds
+    // every printing, in English or in its printed language where there is no English one, and is
+    // the source of the printings (art records), joined to their cards on oracle_id.
+    //
+    // Each Scryfall card is FLAT. The model splits it into:
     //   - CardEntity (oracle-level: name, keywords, legalities, faces)
     //   - ArtPropertyEntity (printing-level: images, prices, rarity, set)
     //   - CardLayoutEntity (discovered from card.layout)
     //   - FrameEffectEntity (discovered from card.frame_effects)
     //   - SubtypeEntity (discovered from parsing type_line)
     //
-    // The mapping methods below are where you do this split.
+    // Neither file is ever held whole. Each is read in batches, and each batch is written with one
+    // bulk write. What stays in memory for the whole import is ImportState: a few maps keyed by
+    // oracle id or printing id, tens of megabytes at Scryfall's size of 2026-12-04.
     // -----------------------------------------------------------------------
+
+    static final int CARD_BATCH = 500;
+    static final int PRINTING_BATCH = 1000;
+
+    /** What one import keeps between its batches. */
+    static final class ImportState {
+        /** Each card's id here, by its oracle id. */
+        final Map<String, String> cardIdByOracleId = new HashMap<>();
+        /** The printing oracle_cards names for each card, by the card's oracle id. */
+        final Map<String, String> namedPrintingByOracleId = new HashMap<>();
+        /** Scryfall's id of every printing this import wrote. */
+        final Set<String> printingsSeen = new HashSet<>();
+        final Set<String> layouts = new LinkedHashSet<>();
+        final Set<String> frameEffects = new LinkedHashSet<>();
+        final Set<SubtypeEntity> subtypes = new LinkedHashSet<>();
+        final Map<String, Long> unknownFormats = new TreeMap<>();
+        Map<String, String> setIdByScryfallId = Map.of();
+        long printingsWithoutCard;
+    }
+
     private Mono<Void> seedCards(AtomicLong cards, AtomicLong gone) {
-        return scryfallClient.getBulkDataList()
-                .map(list -> list.data().stream()
-                        .filter(bd -> "oracle_cards".equals(bd.type()))
-                        .findFirst()
-                        .orElseThrow(() -> new IllegalStateException("No oracle_cards bulk data found")))
-                .flatMap(bulkData -> {
-                    log.info("Downloading oracle_cards from Scryfall...");
-                    return scryfallClient.streamBulkCards(bulkData.requireDownloadUri()).collectList();
-                })
-                .flatMap(scryfallCards -> {
-                    log.info("Downloaded {} cards from Scryfall.", scryfallCards.size());
-                    cards.set(scryfallCards.size());
-                    return countCardsGone(scryfallCards).doOnNext(gone::set)
-                            .then(processCards(scryfallCards));
+        return scryfallClient.getBulkDataList().flatMap(list -> {
+            String oracleCards = bulkUri(list, "oracle_cards");
+            String defaultCards = bulkUri(list, "default_cards");
+            ImportState state = new ImportState();
+            return setIdsByScryfallId().doOnNext(ids -> state.setIdByScryfallId = ids)
+                    .then(Mono.defer(() -> importCards(oracleCards, state)))
+                    .doOnNext(cards::set)
+                    .then(Mono.defer(() -> countCardsGone(state.namedPrintingByOracleId.keySet()).doOnNext(gone::set)))
+                    .then(Mono.defer(() -> persistLookups(state)))
+                    .then(Mono.defer(() -> importPrintings(defaultCards, state)))
+                    .then(Mono.defer(() -> settleDefaultPrintings(state)));
+        });
+    }
+
+    private static String bulkUri(ScryfallListDto<ScryfallBulkDataDto> list, String type) {
+        return list.data().stream()
+                .filter(bd -> type.equals(bd.type()))
+                .findFirst()
+                .orElseThrow(() -> new IllegalStateException("No " + type + " bulk data found"))
+                .requireDownloadUri();
+    }
+
+    private Mono<Map<String, String>> setIdsByScryfallId() {
+        return setRepository.findAll()
+                .collectMap(CollectionSetEntity::getScryfallId, CollectionSetEntity::getId);
+    }
+
+    /** Streams oracle_cards: writes the cards and the printing each names. Returns how many cards. */
+    Mono<Long> importCards(String uri, ImportState state) {
+        log.info("Streaming oracle_cards from Scryfall...");
+        return scryfallClient.streamBulkCards(uri)
+                .buffer(CARD_BATCH)
+                .concatMap(batch -> writeCards(batch, state).thenReturn((long) batch.size()))
+                .reduce(0L, Long::sum)
+                .doOnNext(count -> {
+                    logUnknownFormats(state.unknownFormats);
+                    log.info("Cards synced: {}.", count);
                 });
     }
+
+    /** What a batch of cards adds to the lookups, and the formats nobody knows, for the end of the import. */
+    void noteCards(List<ScryfallCardDto> batch, ImportState state) {
+        FormatLegalities.unknownKeys(batch.stream().map(ScryfallCardDto::legalities).toList())
+                .forEach((key, count) -> state.unknownFormats.merge(key, count, Long::sum));
+        for (ScryfallCardDto card : batch) {
+            if (card.layout() != null) state.layouts.add(card.layout());
+            if (card.frameEffects() != null) state.frameEffects.addAll(card.frameEffects());
+            collectSubtypesFromTypeLine(card.typeLine(), state.subtypes);
+            if (card.cardFaces() != null) {
+                for (ScryfallCardFaceDto face : card.cardFaces()) {
+                    collectSubtypesFromTypeLine(face.typeLine(), state.subtypes);
+                }
+            }
+        }
+    }
+
+    /**
+     * Writes a batch of cards with one bulk write, each replacing the stored card with its oracle
+     * id. A stored card keeps its id and its default printing; a new one gets a new id here, so the
+     * import knows every card's id without reading it back.
+     */
+    private Mono<Void> writeCards(List<ScryfallCardDto> batch, ImportState state) {
+        noteCards(batch, state);
+        List<String> oracleIds = batch.stream().map(ScryfallCardDto::oracleId).filter(Objects::nonNull).distinct().toList();
+        Query stored = Query.query(Criteria.where("oracle_id").in(oracleIds));
+        stored.fields().include("_id").include("oracle_id").include("default_printing_id");
+        return mongoTemplate.find(stored, Document.class, CARDS)
+                .collectMap(doc -> doc.getString("oracle_id"))
+                .flatMap(storedByOracleId -> {
+                    ReactiveBulkOperations cards = mongoTemplate.bulkOps(BulkOperations.BulkMode.UNORDERED, CardEntity.class);
+                    List<ArtPropertyEntity> named = new ArrayList<>();
+                    for (ScryfallCardDto dto : batch) {
+                        if (dto.oracleId() == null) continue;
+                        CardEntity card = mapCard(dto);
+                        Document existing = storedByOracleId.get(dto.oracleId());
+                        String id = existing != null ? existing.getObjectId("_id").toHexString()
+                                : state.cardIdByOracleId.getOrDefault(dto.oracleId(), new ObjectId().toHexString());
+                        card.setId(id);
+                        if (existing != null) card.setDefaultPrintingId(existing.getString("default_printing_id"));
+                        state.cardIdByOracleId.put(dto.oracleId(), id);
+                        state.namedPrintingByOracleId.put(dto.oracleId(), dto.id());
+                        cards.replaceOne(Query.query(Criteria.where("oracle_id").is(dto.oracleId())), card,
+                                FindAndReplaceOptions.options().upsert());
+                        named.add(mapArtProperty(dto, state.cardIdByOracleId, state.setIdByScryfallId));
+                    }
+                    // The printing oracle_cards names is stored even if default_cards were to miss it,
+                    // so a card's first default always exists.
+                    return cards.execute().then(writePrintings(named, state));
+                });
+    }
+
+    /** Writes a batch of printings with one bulk write, each replacing the stored one with its Scryfall id. */
+    private Mono<Void> writePrintings(List<ArtPropertyEntity> printings, ImportState state) {
+        if (printings.isEmpty()) return Mono.empty();
+        ReactiveBulkOperations ops = mongoTemplate.bulkOps(BulkOperations.BulkMode.UNORDERED, ArtPropertyEntity.class);
+        for (ArtPropertyEntity printing : printings) {
+            // No id: a replacement without one keeps the stored printing's.
+            printing.setId(null);
+            ops.replaceOne(Query.query(Criteria.where("scryfall_id").is(printing.getScryfallId())), printing,
+                    FindAndReplaceOptions.options().upsert());
+            state.printingsSeen.add(printing.getScryfallId());
+        }
+        return ops.execute().then();
+    }
+
+    /** Streams default_cards: writes every printing whose card oracle_cards has. Returns how many. */
+    Mono<Long> importPrintings(String uri, ImportState state) {
+        log.info("Streaming default_cards from Scryfall...");
+        return scryfallClient.streamBulkCards(uri)
+                .buffer(PRINTING_BATCH)
+                .concatMap(batch -> {
+                    List<ArtPropertyEntity> printings = new ArrayList<>(batch.size());
+                    for (ScryfallCardDto dto : batch) {
+                        String oracleId = printingOracleId(dto);
+                        if (oracleId == null || !state.cardIdByOracleId.containsKey(oracleId)) {
+                            state.printingsWithoutCard++;
+                            continue;
+                        }
+                        ArtPropertyEntity printing = mapArtProperty(dto, state.cardIdByOracleId, state.setIdByScryfallId);
+                        printing.setCardId(state.cardIdByOracleId.get(oracleId));
+                        printings.add(printing);
+                    }
+                    return writePrintings(printings, state).thenReturn((long) printings.size());
+                })
+                .reduce(0L, Long::sum)
+                .doOnNext(count -> log.info("Printings synced: {}. Left out, with no card in oracle_cards: {}.",
+                        count, state.printingsWithoutCard))
+                .flatMap(count -> countPrintingsGone(state.printingsSeen).thenReturn(count));
+    }
+
+    /** A printing's oracle id, or for a reversible card, which has none of its own, its front face's. */
+    static String printingOracleId(ScryfallCardDto dto) {
+        if (dto.oracleId() != null) return dto.oracleId();
+        if (dto.cardFaces() == null) return null;
+        return dto.cardFaces().stream().map(ScryfallCardFaceDto::oracleId).filter(Objects::nonNull).findFirst().orElse(null);
+    }
+
+    /**
+     * Gives each card the default printing it should have: the printing oracle_cards names, for a
+     * card that has none yet or whose printing is gone from Scryfall's files. Any other card keeps
+     * its own, so a card's art doesn't change because oracle_cards names another printing today.
+     */
+    Mono<Void> settleDefaultPrintings(ImportState state) {
+        Query all = new Query();
+        all.fields().include("_id").include("oracle_id").include("default_printing_id");
+        return mongoTemplate.find(all, Document.class, CARDS)
+                .<Map.Entry<Object, String>>handle((card, sink) -> {
+                    String current = card.getString("default_printing_id");
+                    if (current != null && state.printingsSeen.contains(current)) return;
+                    String named = state.namedPrintingByOracleId.get(card.getString("oracle_id"));
+                    if (named != null && !named.equals(current)) sink.next(Map.entry(card.get("_id"), named));
+                })
+                .buffer(PRINTING_BATCH)
+                .concatMap(batch -> {
+                    ReactiveBulkOperations ops = mongoTemplate.bulkOps(BulkOperations.BulkMode.UNORDERED, CARDS);
+                    batch.forEach(e -> ops.updateOne(Query.query(Criteria.where("_id").is(e.getKey())),
+                            Update.update("default_printing_id", e.getValue())));
+                    return ops.execute().thenReturn((long) batch.size());
+                })
+                .reduce(0L, Long::sum)
+                .doOnNext(count -> log.info("Default printings given or replaced: {}.", count))
+                .then();
+    }
+
+    static final String CARDS = "cards";
 
     /**
      * The cards stored here whose oracle id Scryfall's file no longer has. They are never deleted,
      * since a deck may still name them; the count is logged so a removal doesn't go unnoticed.
      */
-    private Mono<Long> countCardsGone(List<ScryfallCardDto> scryfallCards) {
-        Set<String> current = scryfallCards.stream()
-                .map(ScryfallCardDto::oracleId)
-                .filter(Objects::nonNull)
-                .collect(Collectors.toSet());
+    private Mono<Long> countCardsGone(Set<String> current) {
         Query stored = new Query();
         stored.fields().include("oracle_id");
-        return mongoTemplate.find(stored, CardEntity.class)
-                .filter(card -> card.getOracleId() != null && !current.contains(card.getOracleId()))
+        return mongoTemplate.find(stored, Document.class, CARDS)
+                .filter(card -> card.getString("oracle_id") != null && !current.contains(card.getString("oracle_id")))
                 .count()
                 .doOnNext(count -> {
                     if (count > 0) log.warn("{} stored cards are no longer in Scryfall's file. They are kept, not deleted.", count);
                 });
     }
 
-    Mono<Void> processCards(List<ScryfallCardDto> scryfallCards) {
-        logUnknownFormats(scryfallCards);
-        // 1. Discover and persist lookup entities
-        return persistLayouts(scryfallCards)
-                .then(persistFrameEffects(scryfallCards))
-                .then(persistSubtypes(scryfallCards))
-                .then(Mono.defer(() -> {
-                    // 2. Map and upsert cards, collecting oracleId → MongoDB id mapping
-                    return Flux.fromIterable(scryfallCards)
-                            .map(this::mapCard)
-                            .concatMap(card -> upsert("oracle_id", card.getOracleId(), card))
-                            .collectList()
-                            .doOnNext(cards -> log.info("Cards synced: {}.", cards.size()));
-                }))
-                .flatMap(savedCards -> {
-                    // 3. Build lookup maps: oracleId → card MongoDB id, scryfallSetId → set MongoDB id
-                    Map<String, String> oracleIdToCardId = savedCards.stream()
-                            .collect(Collectors.toMap(CardEntity::getOracleId, CardEntity::getId));
-
-                    return setRepository.findAll()
-                            .collectList()
-                            .map(sets -> sets.stream()
-                                    .collect(Collectors.toMap(CollectionSetEntity::getScryfallId, CollectionSetEntity::getId)))
-                            .flatMap(scryfallSetIdToSetId -> {
-                                // 4. Map and upsert art properties using resolved MongoDB ids
-                                return Flux.fromIterable(scryfallCards)
-                                        .map(dto -> mapArtProperty(dto, oracleIdToCardId, scryfallSetIdToSetId))
-                                        .concatMap(art -> upsert("scryfall_id", art.getScryfallId(), art))
-                                        .count()
-                                        .doOnNext(count -> log.info("Art properties synced: {}.", count));
-                            });
-                })
-                .then();
+    /** The same for printings: kept, since a deck may show one, and counted. */
+    private Mono<Long> countPrintingsGone(Set<String> current) {
+        Query stored = new Query();
+        stored.fields().include("scryfall_id");
+        return mongoTemplate.find(stored, Document.class, "art_properties")
+                .filter(printing -> !current.contains(printing.getString("scryfall_id")))
+                .count()
+                .doOnNext(count -> {
+                    if (count > 0) log.warn("{} stored printings are no longer in Scryfall's files. They are kept, not deleted.", count);
+                });
     }
 
     /** Once per import, so that a format Scryfall adds or renames isn't dropped in silence. */
-    private static void logUnknownFormats(List<ScryfallCardDto> cards) {
-        Map<String, Long> unknown = FormatLegalities.unknownKeys(cards.stream().map(ScryfallCardDto::legalities).toList());
+    static void logUnknownFormats(Map<String, Long> unknown) {
         if (!unknown.isEmpty()) {
             log.warn("Legalities not imported, because no format has their key (key=cards): {}", unknown);
         }
@@ -200,56 +352,18 @@ public class ScryfallSeeder {
     // Lookup entity discovery
     // -----------------------------------------------------------------------
 
-    private Mono<Void> persistLayouts(List<ScryfallCardDto> cards) {
-        List<CardLayoutEntity> layouts = cards.stream()
-                .map(ScryfallCardDto::layout)
-                .filter(Objects::nonNull)
-                .distinct()
-                .map(layout -> CardLayoutEntity.builder()
-                        .code(layout)
-                        .name(layout.replace("_", " "))
-                        .build())
-                .toList();
-
-        return Flux.fromIterable(layouts)
+    private Mono<Void> persistLookups(ImportState state) {
+        return Flux.fromIterable(state.layouts)
+                .map(layout -> CardLayoutEntity.builder().code(layout).name(layout.replace("_", " ")).build())
                 .concatMap(entity -> upsert("code", entity.getCode(), entity))
                 .count()
                 .doOnNext(count -> log.info("Layouts synced: {}.", count))
-                .then();
-    }
-
-    private Mono<Void> persistFrameEffects(List<ScryfallCardDto> cards) {
-        List<FrameEffectEntity> effects = cards.stream()
-                .map(ScryfallCardDto::frameEffects)
-                .filter(Objects::nonNull)
-                .flatMap(List::stream)
-                .distinct()
-                .map(effect -> FrameEffectEntity.builder()
-                        .code(effect)
-                        .name(effect.replace("_", " "))
-                        .build())
-                .toList();
-
-        return Flux.fromIterable(effects)
+                .thenMany(Flux.fromIterable(state.frameEffects))
+                .map(effect -> FrameEffectEntity.builder().code(effect).name(effect.replace("_", " ")).build())
                 .concatMap(entity -> upsert("code", entity.getCode(), entity))
                 .count()
                 .doOnNext(count -> log.info("Frame effects synced: {}.", count))
-                .then();
-    }
-
-    private Mono<Void> persistSubtypes(List<ScryfallCardDto> cards) {
-        Set<SubtypeEntity> subtypes = new LinkedHashSet<>();
-
-        for (ScryfallCardDto card : cards) {
-            collectSubtypesFromTypeLine(card.typeLine(), subtypes);
-            if (card.cardFaces() != null) {
-                for (ScryfallCardFaceDto face : card.cardFaces()) {
-                    collectSubtypesFromTypeLine(face.typeLine(), subtypes);
-                }
-            }
-        }
-
-        return Flux.fromIterable(subtypes)
+                .thenMany(Flux.fromIterable(state.subtypes))
                 .concatMap(entity -> upsert("code", entity.getCode(), entity))
                 .count()
                 .doOnNext(count -> log.info("Subtypes synced: {}.", count))
@@ -465,6 +579,8 @@ public class ScryfallSeeder {
                 .scryfallId(dto.id())
                 .cardId(oracleIdToCardId.get(dto.oracleId()))
                 .setId(scryfallSetIdToSetId.getOrDefault(dto.setId(), dto.setId()))
+                .setCode(dto.setCode() != null ? dto.setCode().toLowerCase(Locale.ROOT) : null)
+                .collectorOrder(CollectorNumbers.order(dto.collectorNumber()))
                 .artistIds(dto.artistIds() != null ? new LinkedHashSet<>(dto.artistIds()) : null)
                 .artist(artist(dto))
                 .faceArtists(faceArtists(dto))
