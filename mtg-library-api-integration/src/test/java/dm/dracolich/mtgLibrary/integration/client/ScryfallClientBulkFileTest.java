@@ -52,6 +52,17 @@ class ScryfallClientBulkFileTest {
             }
             exchange.close();
         });
+        byte[] plain = gunzip(resource("oracle-cards-sample.jsonl.gz"));
+        server.createContext("/cut-after-a-line.jsonl", exchange -> {
+            // Announces the whole file, sends its first line only, then drops the connection.
+            // What arrived ends at a line break, so it parses cleanly as one card.
+            int firstLine = 0;
+            while (plain[firstLine++] != '\n') { }
+            exchange.sendResponseHeaders(200, plain.length);
+            exchange.getResponseBody().write(plain, 0, firstLine);
+            exchange.getResponseBody().flush();
+            exchange.close(); // short of the announced length, so the server drops the connection
+        });
         server.start();
     }
 
@@ -131,6 +142,12 @@ class ScryfallClientBulkFileTest {
     void aDownloadCutOffPartWayFailsTheStreamInsteadOfEndingIt() {
         assertThatThrownBy(() -> client.streamBulkCards(at("/cut-off.jsonl.gz")).collectList().block(Duration.ofSeconds(10)))
                 .hasRootCauseInstanceOf(java.io.EOFException.class);
+    }
+
+    @Test
+    void aDownloadCutOffAtALineBreakFailsTheStreamInsteadOfEndingIt() {
+        assertThatThrownBy(() -> client.streamBulkCards(at("/cut-after-a-line.jsonl")).collectList().block(Duration.ofSeconds(10)))
+                .hasRootCauseInstanceOf(reactor.netty.http.client.PrematureCloseException.class);
     }
 
     @Test

@@ -23,6 +23,8 @@ import java.io.InputStreamReader;
 import java.io.PipedInputStream;
 import java.io.PipedOutputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.function.Consumer;
 import java.util.zip.GZIPInputStream;
 
@@ -88,23 +90,30 @@ public class ScryfallClient {
                         .retrieve()
                         .bodyToFlux(DataBuffer.class);
 
-                // Write DataBuffers into the pipe on a separate thread. On a failed download the
-                // error goes to the sink before the pipe closes, so the parser reaching the end of
-                // what arrived can't complete the stream as if the file were whole.
+                // Write DataBuffers into the pipe on a separate thread. `downloaded` records how the
+                // download ended: the end of the pipe alone can't tell a whole file from one cut off
+                // at a line break, so the stream completes only once the download has succeeded.
+                CompletableFuture<Void> downloaded = new CompletableFuture<>();
                 DataBufferUtils.write(dataStream, pipedOut)
                         .subscribe(
                                 DataBufferUtils::release,
                                 error -> {
-                                    sink.error(error);
+                                    downloaded.completeExceptionally(error);
                                     closeQuietly(pipedOut);
                                 },
-                                () -> closeQuietly(pipedOut)
+                                () -> {
+                                    downloaded.complete(null);
+                                    closeQuietly(pipedOut);
+                                }
                         );
 
                 Thread.ofVirtual().start(() -> {
                     try {
                         readJsonLines(pipedIn, type, sink::next);
+                        downloaded.join();
                         sink.complete();
+                    } catch (CompletionException e) {
+                        sink.error(e.getCause());
                     } catch (IOException | RuntimeException e) {
                         sink.error(e);
                     }
