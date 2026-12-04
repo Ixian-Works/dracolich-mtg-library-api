@@ -73,7 +73,10 @@ All responses are wrapped in the standard `DmdResponse` envelope:
 {
   "color_identity": ["W", "U"],
   "color_identity_match": "AT_MOST",
-  "types": ["CREATURE"],
+  "types": ["CREATURE", "INSTANT"],
+  "types_match": "ANY",
+  "subtypes": ["creature-elf", "creature-druid"],
+  "subtypes_match": "ALL",
   "keywords": ["flying"],
   "legal_in": "COMMANDER",
   "min_mana_value": 2.0,
@@ -99,6 +102,17 @@ name filtering.
   face inside the selection.
 - **Two-faced cards imported before this change have no colour identity stored.** `AT_MOST` on
   `color_identity` leaves them out until the next sync writes it.
+
+**Type filters.** `types` and `subtypes` each take a match mode, in `types_match` and
+`subtypes_match`. With Creature and Instant selected:
+
+| Mode | Matches |
+|------|---------|
+| `ALL` (the default) | Cards with both types on one face: an Artifact Creature, for Artifact with Creature |
+| `ANY` | Cards with at least one of the types on either face: every creature and every instant |
+
+Subtypes are subtype ids, such as `creature-elf`. An unknown mode is a 400 with `DMD043`, as for
+the colour modes.
 
 **Paging.** `page` defaults to 0 and `size` to 20, on card, set and subtype searches. `size` runs
 from 1 to 100 and `page` from 0; anything else is a 400, `DMD046`. A page loads its cards' art in one query.
