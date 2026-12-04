@@ -155,8 +155,11 @@ class ScryfallSeederColourIdentityTest {
     void anImportLogsTheFormatsItDoesNotKnowOnceAndByName(CapturedOutput output) {
         ScryfallCardDto bolt = json.readValue(BOLT_WITH_LEGALITIES, ScryfallCardDto.class);
 
-        // Not subscribed to: the log comes first, and nothing is written.
-        seeder.processCards(List.of(bolt, bolt));
+        // Two batches of the same import: the counts add up, and the log comes once, at the end.
+        ScryfallSeeder.ImportState state = new ScryfallSeeder.ImportState();
+        seeder.noteCards(List.of(bolt), state);
+        seeder.noteCards(List.of(bolt), state);
+        ScryfallSeeder.logUnknownFormats(state.unknownFormats);
 
         assertThat(output.getAll().lines().filter(line -> line.contains("{competitivebrawl=2, tlr=2}"))).hasSize(1);
     }

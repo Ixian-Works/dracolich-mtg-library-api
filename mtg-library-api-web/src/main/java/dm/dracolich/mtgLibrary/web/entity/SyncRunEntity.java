@@ -12,7 +12,8 @@ import java.time.Instant;
 
 /**
  * One Scryfall sync, or one that was skipped: when, why it ran, what it read and wrote, and how it
- * ended. {@code cards_file} and {@code rulings_file} are Scryfall's {@code updated_at} for the two bulk
+ * ended. {@code cards_file}, {@code printings_file} and {@code rulings_file} are Scryfall's
+ * {@code updated_at} for the {@code oracle_cards}, {@code default_cards} and {@code rulings} bulk
  * files, so the next scheduled run can tell whether there is anything new.
  */
 @Document(collection = "sync_runs")
@@ -36,6 +37,8 @@ public class SyncRunEntity {
     private Instant endedAt;
     @Field("cards_file")
     private String cardsFile;
+    @Field("printings_file")
+    private String printingsFile;
     @Field("rulings_file")
     private String rulingsFile;
     private Long sets;

@@ -24,5 +24,7 @@ public record ScryfallCardFaceDto(
         @JsonProperty("image_uris") Map<String, String> imageUris,
         String artist,
         @JsonProperty("artist_id") String artistId,
-        @JsonProperty("illustration_id") String illustrationId
+        @JsonProperty("illustration_id") String illustrationId,
+        // A reversible card's printing has no oracle id of its own; each face carries its card's.
+        @JsonProperty("oracle_id") String oracleId
 ) {}

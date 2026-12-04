@@ -94,6 +94,29 @@ class CardServiceImplTest {
     }
 
     @Test
+    void aPageOfCardsWithDefaultPrintingsFetchesThemInOneQuery() {
+        CardEntity a = card("a", "A");
+        a.setDefaultPrintingId("p-a");
+        CardEntity b = card("b", "B");
+        b.setDefaultPrintingId("p-b");
+        when(cards.findByFilters(isNull(), isNull(), isNull(), anyInt(), anyInt()))
+                .thenReturn(Mono.just(new PageImpl<>(List.of(a, b), PageRequest.of(0, 20), 2)));
+        ArtPropertyEntity artA = art("a", 9);
+        artA.setScryfallId("p-a");
+        when(art.findByScryfallIdIn(anyCollection())).thenReturn(Flux.just(artA));
+
+        StepVerifier.create(service.searchCard(null, null, null, 0, 20))
+                .assertNext(result -> assertThat(result.getContent()).extracting(CardDto::getId).containsExactly("a", "b"))
+                .verifyComplete();
+
+        verify(art, times(1)).findByScryfallIdIn(anyCollection());
+        verify(art, never()).findByCardIdIn(anyCollection());
+        // Only a's printing was found; b is answered without art.
+        verify(artMapper, times(1)).entityToDto(any(ArtPropertyEntity.class));
+    }
+
+    /** Only for a card imported before default printings, until the next import gives it one. */
+    @Test
     void theCheapestPrintingIsChosen() {
         ArtPropertyEntity cheap = art("a", 0.5);
         assertThat(CardServiceImpl.chooseArt(List.of(art("a", 3), cheap, art("a", 1)))).isSameAs(cheap);
