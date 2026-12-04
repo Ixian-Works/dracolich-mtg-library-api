@@ -35,6 +35,13 @@ public class CardEntity {
     private Map<Format, Legality> legalities;
     private String layout; // Reference to CardLayoutEntity.id (e.g. "normal", "transform", "case").
     private Boolean reserved;
+    // How many copies a deck may hold, when the card's own text says so (see seed/CopyLimit): any
+    // number, or at most this many. Both null for a card whose text says nothing, and on cards
+    // imported before they existed, until the next sync.
+    @Field("any_number_in_deck")
+    private Boolean anyNumberInDeck;
+    @Field("max_in_deck")
+    private Integer maxInDeck;
     @Field("first_release_date")
     private LocalDate firstReleaseDate;
     @Field("edhrec_rank")

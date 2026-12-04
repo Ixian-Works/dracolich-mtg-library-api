@@ -28,6 +28,12 @@ public class CardDto {
     private Map<Format, Legality> legalities;
     private String layout;
     private Boolean reserved;
+    /** True when the card's own text allows any number of copies in a deck, such as Relentless Rats. */
+    @JsonProperty("any_number_in_deck")
+    private Boolean anyNumberInDeck;
+    /** The most copies a deck may hold, when the card's own text gives a number, such as Seven Dwarves. */
+    @JsonProperty("max_in_deck")
+    private Integer maxInDeck;
     @JsonProperty("first_release_date")
     private LocalDate firstReleaseDate;
     @JsonProperty("edhrec_rank")
