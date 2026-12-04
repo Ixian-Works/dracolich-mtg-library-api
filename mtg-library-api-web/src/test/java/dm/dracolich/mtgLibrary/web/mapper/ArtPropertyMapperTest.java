@@ -21,4 +21,17 @@ class ArtPropertyMapperTest {
         assertThat(dto.getArtist()).isEqualTo("Matt Stewart");
         assertThat(dto.getFaceArtists()).containsExactly("Matt Stewart", "Nils Hamm");
     }
+
+    @Test
+    void eachFacesImagesReachTheResponse() {
+        ArtPropertyMapper mapper = Mappers.getMapper(ArtPropertyMapper.class);
+
+        ArtPropertyDto dto = mapper.entityToDto(ArtPropertyEntity.builder()
+                .imageUris(java.util.Map.of("normal", "front.jpg"))
+                .faceImageUris(List.of(java.util.Map.of("normal", "front.jpg"), java.util.Map.of("normal", "back.jpg")))
+                .build());
+
+        assertThat(dto.getImageUris()).containsEntry("normal", "front.jpg");
+        assertThat(dto.getFaceImageUris()).extracting(images -> images.get("normal")).containsExactly("front.jpg", "back.jpg");
+    }
 }

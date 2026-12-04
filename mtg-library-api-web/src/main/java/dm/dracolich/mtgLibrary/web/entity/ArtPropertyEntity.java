@@ -53,8 +53,13 @@ public class ArtPropertyEntity {
     private Rarity rarity;
     @Field("hi_res_image")
     private Boolean hiResImage;
+    // The printing's images. A card whose faces each have their own art has none of its own on
+    // Scryfall, so it takes its front face's. Null on such art imported before this, until the next sync.
     @Field("image_uris")
     private Map<String, String> imageUris;
+    // Each face's images in face order, for a card whose faces each have their own art; null otherwise.
+    @Field("face_image_uris")
+    private List<Map<String, String>> faceImageUris;
     private Map<String, Double> prices;
     @Field("purchase_uris")
     private Map<String, String> purchaseUris;

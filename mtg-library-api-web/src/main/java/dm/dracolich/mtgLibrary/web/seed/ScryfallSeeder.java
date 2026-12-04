@@ -440,6 +440,24 @@ public class ScryfallSeeder {
         return dto.cardFaces().stream().map(ScryfallCardFaceDto::artist).toList();
     }
 
+    /**
+     * Each face's images in face order, for a card whose faces each have their own art, such as a
+     * transform card; null otherwise. A split or adventure card has one image, at the top, and none on
+     * its faces.
+     */
+    static List<Map<String, String>> faceImageUris(ScryfallCardDto dto) {
+        if (dto.cardFaces() == null || dto.cardFaces().isEmpty()) return null;
+        if (dto.cardFaces().stream().allMatch(face -> face.imageUris() == null || face.imageUris().isEmpty())) return null;
+        return dto.cardFaces().stream().map(ScryfallCardFaceDto::imageUris).toList();
+    }
+
+    /** The printing's images: its own, or, when only its faces have images, its front face's. */
+    static Map<String, String> imageUris(ScryfallCardDto dto) {
+        if (dto.imageUris() != null && !dto.imageUris().isEmpty()) return dto.imageUris();
+        List<Map<String, String>> faces = faceImageUris(dto);
+        return faces == null ? dto.imageUris() : faces.getFirst();
+    }
+
     ArtPropertyEntity mapArtProperty(ScryfallCardDto dto,
                                                Map<String, String> oracleIdToCardId,
                                                Map<String, String> scryfallSetIdToSetId) {
@@ -454,7 +472,8 @@ public class ScryfallSeeder {
                 .releaseDate(parseDate(dto.releasedAt()))
                 .rarity(parseEnum(Rarity.class, dto.rarity()))
                 .hiResImage(dto.highresImage())
-                .imageUris(dto.imageUris())
+                .imageUris(imageUris(dto))
+                .faceImageUris(faceImageUris(dto))
                 .prices(parsePrices(dto.prices()))
                 .purchaseUris(dto.purchaseUris())
                 .booster(dto.booster())
