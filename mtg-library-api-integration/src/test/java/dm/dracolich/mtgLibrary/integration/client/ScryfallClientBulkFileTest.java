@@ -63,7 +63,29 @@ class ScryfallClientBulkFileTest {
             exchange.getResponseBody().flush();
             exchange.close(); // short of the announced length, so the server drops the connection
         });
+        StringBuilder many = new StringBuilder();
+        for (int i = 0; i < MANY; i++) many.append("{\"name\": \"Card ").append(i).append("\"}\n");
+        byte[] manyLines = many.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        server.createContext("/many.jsonl", exchange -> {
+            exchange.sendResponseHeaders(200, manyLines.length);
+            try (var out = exchange.getResponseBody()) {
+                out.write(manyLines);
+            } catch (IOException ignored) {
+                // The reader went away, as a cancelled stream does.
+            }
+        });
         server.start();
+    }
+
+    private static final int MANY = 20_000;
+
+    /** One object of the many-lines file, counting how many have been parsed. */
+    record Counted(String name) {
+        static final java.util.concurrent.atomic.AtomicInteger PARSED = new java.util.concurrent.atomic.AtomicInteger();
+
+        Counted {
+            PARSED.incrementAndGet();
+        }
     }
 
     @AfterEach
@@ -162,6 +184,39 @@ class ScryfallClientBulkFileTest {
         assertThat(files).allSatisfy(file -> assertThat(file.requireDownloadUri())
                 .startsWith("https://data.scryfall.io/" + file.type().replace('_', '-') + "/")
                 .endsWith(".jsonl.gz"));
+    }
+
+    @Test
+    void aSlowSubscriberHoldsTheReaderBackInsteadOfFillingMemory() throws InterruptedException {
+        Counted.PARSED.set(0);
+
+        reactor.test.StepVerifier.create(client.streamBulkData(at("/many.jsonl"), Counted.class), 5)
+                .expectNextCount(5)
+                .then(() -> {
+                    try {
+                        Thread.sleep(500);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    }
+                    // The five asked for, and the one the reader holds while it waits for demand.
+                    assertThat(Counted.PARSED.get()).isLessThanOrEqualTo(6);
+                })
+                .thenRequest(5)
+                .expectNextCount(5)
+                .thenCancel()
+                .verify(Duration.ofSeconds(10));
+
+        // Cancelled, the reader stops: nothing more is parsed.
+        int atCancel = Counted.PARSED.get();
+        Thread.sleep(500);
+        assertThat(Counted.PARSED.get()).isEqualTo(atCancel).isLessThan(MANY);
+    }
+
+    @Test
+    void aSubscriberThatAsksForEverythingGetsEveryLine() {
+        Long count = client.streamBulkData(at("/many.jsonl"), Counted.class).count().block(Duration.ofSeconds(30));
+
+        assertThat(count).isEqualTo(MANY);
     }
 
     @Test
