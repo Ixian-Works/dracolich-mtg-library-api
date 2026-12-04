@@ -1,7 +1,5 @@
 package dm.dracolich.mtgLibrary.integration.client;
 
-import com.fasterxml.jackson.core.JsonParser;
-import com.fasterxml.jackson.core.JsonToken;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import dm.dracolich.mtgLibrary.integration.dto.ScryfallBulkDataDto;
 import dm.dracolich.mtgLibrary.integration.dto.ScryfallListDto;
@@ -17,10 +15,16 @@ import org.springframework.web.reactive.function.client.WebClient;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
+import java.io.BufferedInputStream;
+import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.InputStreamReader;
 import java.io.PipedInputStream;
 import java.io.PipedOutputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.function.Consumer;
+import java.util.zip.GZIPInputStream;
 
 @Component
 public class ScryfallClient {
@@ -42,8 +46,7 @@ public class ScryfallClient {
                 .bodyToMono(new ParameterizedTypeReference<>() {});
     }
 
-    // Streams cards one-by-one from the bulk data download using Jackson streaming.
-    // The full JSON array is never loaded into memory.
+    // Streams cards one by one from a bulk data file. The whole file is never held in memory.
     public Flux<ScryfallCardDto> streamBulkCards(String downloadUri) {
         return streamBulkData(downloadUri, ScryfallCardDto.class);
     }
@@ -68,14 +71,14 @@ public class ScryfallClient {
                 .bodyToMono(new ParameterizedTypeReference<>() {});
     }
 
-    // Streams a bulk data JSON array from Scryfall's CDN. Uses Jackson's streaming
-    // parser to read one object at a time, keeping memory usage flat regardless of
-    // file size (~80MB for oracle_cards, ~300MB for all_cards).
+    // Streams a bulk data file from Scryfall's CDN, one object at a time, keeping memory flat
+    // whatever the file's size. Scryfall serves these as gzipped JSON Lines, one object on each
+    // line; a file that isn't gzipped is read the same way.
     private <T> Flux<T> streamBulkData(String downloadUri, Class<T> type) {
         return Flux.create(sink -> {
             PipedInputStream pipedIn = new PipedInputStream(65536);
 
-            // Pipe WebClient's DataBuffer stream into an InputStream for Jackson
+            // Pipe WebClient's DataBuffer stream into an InputStream for the parser
             try {
                 PipedOutputStream pipedOut = new PipedOutputStream(pipedIn);
 
@@ -85,19 +88,27 @@ public class ScryfallClient {
                         .retrieve()
                         .bodyToFlux(DataBuffer.class);
 
-                // Write DataBuffers into the pipe on a separate thread
+                // Write DataBuffers into the pipe on a separate thread. On a failed download the
+                // error goes to the sink before the pipe closes, so the parser reaching the end of
+                // what arrived can't complete the stream as if the file were whole.
                 DataBufferUtils.write(dataStream, pipedOut)
                         .subscribe(
                                 DataBufferUtils::release,
                                 error -> {
-                                    closeQuietly(pipedOut);
                                     sink.error(error);
+                                    closeQuietly(pipedOut);
                                 },
                                 () -> closeQuietly(pipedOut)
                         );
 
-                // Parse the JSON array from the piped input stream
-                parseJsonArray(pipedIn, type, sink);
+                Thread.ofVirtual().start(() -> {
+                    try {
+                        readJsonLines(pipedIn, type, sink::next);
+                        sink.complete();
+                    } catch (IOException | RuntimeException e) {
+                        sink.error(e);
+                    }
+                });
 
             } catch (IOException e) {
                 sink.error(e);
@@ -105,27 +116,23 @@ public class ScryfallClient {
         });
     }
 
-    private <T> void parseJsonArray(InputStream inputStream, Class<T> type,
-                                     reactor.core.publisher.FluxSink<T> sink) {
-        Thread.ofVirtual().start(() -> {
-            try (JsonParser parser = objectMapper.getFactory().createParser(inputStream)) {
-                // Advance to the start of the array
-                if (parser.nextToken() != JsonToken.START_ARRAY) {
-                    sink.error(new IOException("Expected JSON array, got: " + parser.currentToken()));
-                    return;
-                }
+    // Reads one object from each line, skipping blank lines, and ungzips first when the stream
+    // starts with gzip's two magic bytes.
+    <T> void readJsonLines(InputStream in, Class<T> type, Consumer<T> each) throws IOException {
+        BufferedInputStream buffered = new BufferedInputStream(in, 65536);
+        buffered.mark(2);
+        boolean gzipped = buffered.read() == 0x1f && buffered.read() == 0x8b;
+        buffered.reset();
+        InputStream body = gzipped ? new GZIPInputStream(buffered, 65536) : buffered;
 
-                // Read each object in the array one at a time
-                while (parser.nextToken() == JsonToken.START_OBJECT) {
-                    T item = objectMapper.readValue(parser, type);
-                    sink.next(item);
+        try (BufferedReader lines = new BufferedReader(new InputStreamReader(body, StandardCharsets.UTF_8))) {
+            String line;
+            while ((line = lines.readLine()) != null) {
+                if (!line.isBlank()) {
+                    each.accept(objectMapper.readValue(line, type));
                 }
-
-                sink.complete();
-            } catch (IOException e) {
-                sink.error(e);
             }
-        });
+        }
     }
 
     private void closeQuietly(PipedOutputStream stream) {

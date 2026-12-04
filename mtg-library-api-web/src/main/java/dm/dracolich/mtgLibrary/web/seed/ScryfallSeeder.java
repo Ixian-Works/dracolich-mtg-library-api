@@ -124,7 +124,7 @@ public class ScryfallSeeder {
                         .orElseThrow(() -> new IllegalStateException("No oracle_cards bulk data found")))
                 .flatMap(bulkData -> {
                     log.info("Downloading oracle_cards from Scryfall...");
-                    return scryfallClient.streamBulkCards(bulkData.downloadUri()).collectList();
+                    return scryfallClient.streamBulkCards(bulkData.requireDownloadUri()).collectList();
                 })
                 .flatMap(scryfallCards -> {
                     log.info("Downloaded {} cards from Scryfall.", scryfallCards.size());
@@ -493,7 +493,7 @@ public class ScryfallSeeder {
                         .filter(bd -> "rulings".equals(bd.type()))
                         .findFirst()
                         .orElseThrow(() -> new IllegalStateException("No rulings bulk data found")))
-                .flatMapMany(bulkData -> scryfallClient.streamBulkRulings(bulkData.downloadUri()))
+                .flatMapMany(bulkData -> scryfallClient.streamBulkRulings(bulkData.requireDownloadUri()))
                 .map(this::mapRuling)
                 .buffer(1000)
                 .concatMap(batch -> mongoTemplate.insert(batch, RULINGS_NEXT).count())
