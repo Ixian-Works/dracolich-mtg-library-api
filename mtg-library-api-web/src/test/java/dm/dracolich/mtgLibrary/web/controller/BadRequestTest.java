@@ -42,6 +42,24 @@ class BadRequestTest {
                 .expectBody().jsonPath("$.errors[0].error").isEqualTo("DMD043");
     }
 
+    /** An unknown match mode is refused like an unknown colour mode, the library's code for a bad search value. */
+    @Test
+    void anUnknownTypeOrSubtypeMatchIs400WithDmd043AsForColours() {
+        for (String body : new String[] {
+                "{\"types\": [\"CREATURE\"], \"types_match\": \"SOME\"}",
+                "{\"subtypes\": [\"creature-elf\"], \"subtypes_match\": \"SOME\"}",
+                "{\"colors\": [\"G\"], \"colors_match\": \"SOME\"}"}) {
+            client.post().uri("/cards/search")
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .bodyValue(body)
+                    .exchange()
+                    .expectStatus().isBadRequest()
+                    .expectBody().jsonPath("$.errors[0].error").isEqualTo("DMD043");
+        }
+
+        verifyNoInteractions(service);
+    }
+
     /**
      * What a caller of this service reads back. Up to forge 8.1.3 a failure read back from JSON said it had
      * succeeded, because the envelope's {@code payload} setter also set {@code success}.

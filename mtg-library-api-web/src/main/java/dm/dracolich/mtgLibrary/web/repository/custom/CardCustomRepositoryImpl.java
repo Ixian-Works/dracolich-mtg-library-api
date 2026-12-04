@@ -3,6 +3,7 @@ package dm.dracolich.mtgLibrary.web.repository.custom;
 import static dm.dracolich.mtgLibrary.web.helpers.ErrorUtil.notFound;
 import dm.dracolich.mtgLibrary.dto.enums.Color;
 import dm.dracolich.mtgLibrary.dto.enums.ColorMatch;
+import dm.dracolich.mtgLibrary.dto.enums.TypeMatch;
 import dm.dracolich.mtgLibrary.dto.enums.Legality;
 import dm.dracolich.mtgLibrary.dto.records.CardSearchRecord;
 import dm.dracolich.mtgLibrary.web.entity.CardEntity;
@@ -110,10 +111,10 @@ public class CardCustomRepositoryImpl implements CardCustomRepository {
                 filters.add(colors);
 
             if (search.types() != null && !search.types().isEmpty())
-                filters.add(eitherFace("types").all(enumNames(search.types())));
+                filters.add(typeFilter(eitherFace("types"), enumNames(search.types()), search.typesMatch()));
 
             if (search.subtypes() != null && !search.subtypes().isEmpty())
-                filters.add(eitherFace("subtypes").all(search.subtypes()));
+                filters.add(typeFilter(eitherFace("subtypes"), search.subtypes(), search.subtypesMatch()));
 
             if (search.keywords() != null && !search.keywords().isEmpty())
                 filters.add(Criteria.where("keywords").all(search.keywords()));
@@ -218,6 +219,14 @@ public class CardCustomRepositoryImpl implements CardCustomRepository {
         return list.not().elemMatch(new Criteria().nin(colors));
     }
 
+    /**
+     * Types and subtypes. ALL, the default, needs every selected value on one face; ANY needs at
+     * least one of them on either face.
+     */
+    private static Criteria typeFilter(EitherFaceBuilder field, Collection<?> selected, TypeMatch match) {
+        return match == TypeMatch.ANY ? field.in(selected) : field.all(selected);
+    }
+
     private static EitherFaceBuilder eitherFace(String field) {
         return new EitherFaceBuilder("default_face." + field, "flipped_face." + field);
     }
@@ -245,6 +254,13 @@ public class CardCustomRepositoryImpl implements CardCustomRepository {
             return new Criteria().orOperator(
                     Criteria.where(defaultPath).all(values),
                     Criteria.where(flippedPath).all(values)
+            );
+        }
+
+        Criteria in(Collection<?> values) {
+            return new Criteria().orOperator(
+                    Criteria.where(defaultPath).in(values),
+                    Criteria.where(flippedPath).in(values)
             );
         }
     }
