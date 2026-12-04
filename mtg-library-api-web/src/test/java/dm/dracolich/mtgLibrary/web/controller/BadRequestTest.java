@@ -1,11 +1,14 @@
 package dm.dracolich.mtgLibrary.web.controller;
 
 import dm.dracolich.forge.controller.ControllerAdvice;
+import dm.dracolich.forge.response.DmdResponse;
 import dm.dracolich.mtgLibrary.web.service.CardService;
 import org.junit.jupiter.api.Test;
+import org.springframework.core.ParameterizedTypeReference;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.reactive.server.WebTestClient;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verifyNoInteractions;
 
@@ -37,5 +40,23 @@ class BadRequestTest {
                 .exchange()
                 .expectStatus().isBadRequest()
                 .expectBody().jsonPath("$.errors[0].error").isEqualTo("DMD043");
+    }
+
+    /**
+     * What a caller of this service reads back. Up to forge 8.1.3 a failure read back from JSON said it had
+     * succeeded, because the envelope's {@code payload} setter also set {@code success}.
+     */
+    @Test
+    void aFailureReadBackFromJsonIsStillAFailure() {
+        DmdResponse<Object> envelope = client.post().uri("/cards/search")
+                .contentType(MediaType.APPLICATION_JSON)
+                .bodyValue("{ this is not json")
+                .exchange()
+                .expectStatus().isBadRequest()
+                .expectBody(new ParameterizedTypeReference<DmdResponse<Object>>() { })
+                .returnResult().getResponseBody();
+
+        assertThat(envelope.getSuccess()).isFalse();
+        assertThat(envelope.getErrors()).extracting(e -> e.getError()).containsExactly("DMD043");
     }
 }
