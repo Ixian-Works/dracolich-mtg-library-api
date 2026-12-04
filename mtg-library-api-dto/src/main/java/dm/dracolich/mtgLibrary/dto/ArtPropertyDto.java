@@ -42,8 +42,12 @@ public class ArtPropertyDto {
     private Rarity rarity;
     @JsonProperty("hi_res_image")
     private Boolean hiResImage;
+    /** The printing's images; for a card whose faces each have their own art, its front face's. */
     @JsonProperty("image_uris")
     private Map<String, String> imageUris;
+    /** Each face's images in face order, for a card whose faces each have their own art, such as a transform card. */
+    @JsonProperty("face_image_uris")
+    private List<Map<String, String>> faceImageUris;
     private Map<String, Double> prices;
     @JsonProperty("purchase_uris")
     private Map<String, String> purchaseUris;
