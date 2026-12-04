@@ -15,6 +15,7 @@ import org.springframework.web.reactive.function.client.WebClient;
 import reactor.core.Disposable;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
+import reactor.core.scheduler.Schedulers;
 
 import java.io.BufferedInputStream;
 import java.io.BufferedReader;
@@ -25,7 +26,9 @@ import java.io.PipedInputStream;
 import java.io.PipedOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.CompletableFuture;
+import java.util.Set;
 import java.util.concurrent.CompletionException;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
 import java.util.zip.GZIPInputStream;
 
@@ -34,6 +37,8 @@ public class ScryfallClient {
 
     private final WebClient webClient;
     private final ObjectMapper objectMapper;
+    /** The bulk readers still running, for tests: each ends when its stream completes, fails or is cancelled. */
+    final Set<Thread> readers = ConcurrentHashMap.newKeySet();
 
     public ScryfallClient(WebClient scryfallWebClient) {
         this.webClient = scryfallWebClient;
@@ -81,6 +86,10 @@ public class ScryfallClient {
     // The reader parses a line only when the subscriber has asked for another object, so a slow
     // subscriber holds the download back instead of letting parsed objects pile up in memory.
     // Cancelling stops the reader and the download.
+    //
+    // Holding the download back means the pipe fills and its writer waits. That writer is never
+    // the HTTP client's event loop, which serves other requests: the buffers are handed to a
+    // bounded-elastic thread first, a few at a time.
     <T> Flux<T> streamBulkData(String downloadUri, Class<T> type) {
         return Flux.create(sink -> {
             PipedInputStream pipedIn = new PipedInputStream(65536);
@@ -95,11 +104,13 @@ public class ScryfallClient {
                         .get()
                         .uri(downloadUri)
                         .retrieve()
-                        .bodyToFlux(DataBuffer.class);
+                        .bodyToFlux(DataBuffer.class)
+                        .publishOn(Schedulers.boundedElastic(), 4)
+                        .doOnDiscard(DataBuffer.class, DataBufferUtils::release);
 
-                // Write DataBuffers into the pipe on a separate thread. `downloaded` records how the
-                // download ended: the end of the pipe alone can't tell a whole file from one cut off
-                // at a line break, so the stream completes only once the download has succeeded.
+                // Write DataBuffers into the pipe on that bounded-elastic thread. `downloaded` records
+                // how the download ended: the end of the pipe alone can't tell a whole file from one
+                // cut off at a line break, so the stream completes only once the download has succeeded.
                 CompletableFuture<Void> downloaded = new CompletableFuture<>();
                 Disposable download = DataBufferUtils.write(dataStream, pipedOut)
                         .subscribe(
@@ -116,10 +127,13 @@ public class ScryfallClient {
                 sink.onCancel(() -> {
                     demand.cancel();
                     download.dispose();
+                    // Disposing the download calls neither of its callbacks, so a reader that reached
+                    // the end of the closed pipe would otherwise wait for `downloaded` for good.
+                    downloaded.completeExceptionally(new Demand.Cancelled());
                     closeQuietly(pipedOut);
                 });
 
-                Thread.ofVirtual().start(() -> {
+                Thread reader = Thread.ofVirtual().unstarted(() -> {
                     try {
                         readJsonLines(pipedIn, type, object -> {
                             demand.takeOne();
@@ -130,11 +144,15 @@ public class ScryfallClient {
                     } catch (Demand.Cancelled e) {
                         // The subscriber has gone; nobody is left to tell.
                     } catch (CompletionException e) {
-                        sink.error(e.getCause());
+                        if (!demand.isCancelled()) sink.error(e.getCause());
                     } catch (IOException | RuntimeException e) {
                         if (!demand.isCancelled()) sink.error(e);
+                    } finally {
+                        readers.remove(Thread.currentThread());
                     }
                 });
+                readers.add(reader);
+                reader.start();
 
             } catch (IOException e) {
                 sink.error(e);

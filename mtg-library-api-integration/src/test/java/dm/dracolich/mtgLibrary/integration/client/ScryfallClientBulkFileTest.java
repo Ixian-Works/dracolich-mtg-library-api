@@ -74,8 +74,24 @@ class ScryfallClientBulkFileTest {
                 // The reader went away, as a cancelled stream does.
             }
         });
+        server.createContext("/stalls.jsonl", exchange -> {
+            // Announces more than it sends: three whole lines, then nothing until the test ends.
+            byte[] three = "{\"name\": \"A\"}\n{\"name\": \"B\"}\n{\"name\": \"C\"}\n"
+                    .getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(200, three.length * 10L);
+            try {
+                exchange.getResponseBody().write(three);
+                exchange.getResponseBody().flush();
+                testEnded.await();
+            } catch (IOException | InterruptedException ignored) {
+                // The reader went away, or the test ended.
+            }
+            exchange.close();
+        });
         server.start();
     }
+
+    private final java.util.concurrent.CountDownLatch testEnded = new java.util.concurrent.CountDownLatch(1);
 
     private static final int MANY = 20_000;
 
@@ -90,6 +106,7 @@ class ScryfallClientBulkFileTest {
 
     @AfterEach
     void stop() {
+        testEnded.countDown();
         server.stop(0);
     }
 
@@ -210,6 +227,45 @@ class ScryfallClientBulkFileTest {
         int atCancel = Counted.PARSED.get();
         Thread.sleep(500);
         assertThat(Counted.PARSED.get()).isEqualTo(atCancel).isLessThan(MANY);
+    }
+
+    @Test
+    void aSlowSubscriberNeverHoldsUpTheHttpClientsEventLoop() throws InterruptedException {
+        reactor.core.Disposable stream = client.streamBulkData(at("/many.jsonl"), Counted.class)
+                .subscribe(c -> { }, e -> { }, () -> { }, subscription -> subscription.request(5));
+        try {
+            // The reader holds five and waits, so the pipe fills and its writer waits for room.
+            List<Thread> writers = List.of();
+            for (int i = 0; i < 100 && writers.isEmpty(); i++) {
+                Thread.sleep(50);
+                writers = threadsWaitingOnThePipe();
+            }
+            assertThat(writers).as("a thread waiting to write into the full pipe").isNotEmpty();
+            assertThat(writers).extracting(Thread::getName).noneMatch(name -> name.startsWith("reactor-http"));
+        } finally {
+            stream.dispose();
+        }
+    }
+
+    private static List<Thread> threadsWaitingOnThePipe() {
+        return Thread.getAllStackTraces().entrySet().stream()
+                .filter(e -> java.util.Arrays.stream(e.getValue())
+                        .anyMatch(frame -> frame.getClassName().equals("java.io.PipedInputStream")
+                                && frame.getMethodName().equals("awaitSpace")))
+                .map(Map.Entry::getKey)
+                .toList();
+    }
+
+    @Test
+    void aCancelWhileTheReaderWaitsForTheRestOfTheDownloadEndsTheReader() throws InterruptedException {
+        reactor.test.StepVerifier.create(client.streamBulkData(at("/stalls.jsonl"), Counted.class))
+                .expectNextCount(3)
+                .thenCancel()
+                .verify(Duration.ofSeconds(10));
+
+        // Cancelled, the pipe closes, and the reader finds its end at a line break.
+        for (int i = 0; i < 100 && !client.readers.isEmpty(); i++) Thread.sleep(50);
+        assertThat(client.readers).isEmpty();
     }
 
     @Test
