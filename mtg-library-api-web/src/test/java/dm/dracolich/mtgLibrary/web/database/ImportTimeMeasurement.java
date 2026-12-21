@@ -62,8 +62,9 @@ class ImportTimeMeasurement {
             ScryfallClient scryfall = mock(ScryfallClient.class);
             when(scryfall.getSets()).thenReturn(Mono.just(new ScryfallListDto<>("list", false, null, 0, List.of())));
             when(scryfall.getSymbology()).thenReturn(Mono.just(new ScryfallListDto<>("list", false, null, 0, List.of())));
-            when(scryfall.getBulkDataList()).thenReturn(Mono.just(new ScryfallListDto<>("list", false, null, 2, List.of(
+            when(scryfall.getBulkDataList()).thenReturn(Mono.just(new ScryfallListDto<>("list", false, null, 3, List.of(
                     new ScryfallBulkDataDto("b1", "oracle_cards", null, null, "cards", null, null, null, null),
+                    new ScryfallBulkDataDto("b3", "default_cards", null, null, "printings", null, null, null, null),
                     new ScryfallBulkDataDto("b2", "rulings", null, null, "rulings", null, null, null, null)))));
             List<ScryfallCardDto> catalogue = catalogue();
             when(scryfall.streamBulkCards(anyString())).thenReturn(Flux.fromIterable(catalogue));

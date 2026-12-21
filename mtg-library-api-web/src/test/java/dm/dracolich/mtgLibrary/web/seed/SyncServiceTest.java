@@ -37,6 +37,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -63,6 +64,8 @@ class SyncServiceTest {
 
     /** What the fake Scryfall serves; tests change them between runs. */
     private final AtomicReference<String> filesVersion = new AtomicReference<>("2026-11-19T09:00:00+00:00");
+    /** A file whose version differs from the others, by bulk type. */
+    private final Map<String, String> fileVersionOf = new ConcurrentHashMap<>();
     private final List<ScryfallSetDto> sets = new ArrayList<>();
     private final List<ScryfallCardDto> cards = new ArrayList<>();
     private final AtomicReference<Flux<ScryfallRulingDto>> rulings = new AtomicReference<>();
@@ -86,6 +89,7 @@ class SyncServiceTest {
 
         when(scryfall.getBulkDataList()).thenAnswer(i -> Mono.just(new ScryfallListDto<>("list", false, null, null, List.of(
                 bulk("oracle_cards", "https://example.test/cards.json"),
+                bulk("default_cards", "https://example.test/printings.json"),
                 bulk("rulings", "https://example.test/rulings.json")))));
         when(scryfall.getSets()).thenAnswer(i -> Mono.just(new ScryfallListDto<>("list", false, null, null, List.copyOf(sets))));
         when(scryfall.getSymbology()).thenAnswer(i -> Mono.just(new ScryfallListDto<>("list", false, null, null, List.of())));
@@ -99,7 +103,8 @@ class SyncServiceTest {
     }
 
     private ScryfallBulkDataDto bulk(String type, String uri) {
-        return new ScryfallBulkDataDto("b-" + type, type, type, null, uri, filesVersion.get(), 1L, "application/json", "gzip");
+        return new ScryfallBulkDataDto("b-" + type, type, type, null, uri,
+                fileVersionOf.getOrDefault(type, filesVersion.get()), 1L, "application/json", "gzip");
     }
 
     private static ScryfallSetDto set(String id, String code, String name, String released) {
@@ -155,6 +160,33 @@ class SyncServiceTest {
                 .anyMatch(m -> m.startsWith("Scryfall's files haven't changed since the last sync"));
         assertThat(template.findAll(SyncRunEntity.class).map(SyncRunEntity::getOutcome).collectList().block(WAIT))
                 .containsExactlyInAnyOrder(Outcome.SUCCEEDED, Outcome.SKIPPED_UNCHANGED);
+    }
+
+    @Test
+    void aNewPrintingsFileAloneIsEnoughForAScheduledRun() {
+        service.run(Trigger.SCHEDULE, false).block(WAIT);
+
+        fileVersionOf.put("default_cards", "2026-11-20T09:00:00+00:00");
+        SyncRunEntity second = service.run(Trigger.SCHEDULE, false).block(WAIT);
+
+        assertThat(second.getOutcome()).isEqualTo(Outcome.SUCCEEDED);
+        assertThat(second.getCardsFile()).isEqualTo("2026-11-19T09:00:00+00:00");
+        assertThat(second.getPrintingsFile()).isEqualTo("2026-11-20T09:00:00+00:00");
+        verify(scryfall, times(2)).getSets();
+    }
+
+    @Test
+    void aSuccessRecordedBeforePrintingsWereImportedDoesntSkipTheNextRun() {
+        Instant then = Instant.parse("2026-11-19T10:00:00Z");
+        template.insert(SyncRunEntity.builder().trigger(Trigger.SCHEDULE).outcome(Outcome.SUCCEEDED)
+                .startedAt(then).endedAt(then)
+                .cardsFile("2026-11-19T09:00:00+00:00").rulingsFile("2026-11-19T09:00:00+00:00").build()).block(WAIT);
+        service.loadLastSuccess().block(WAIT);
+
+        SyncRunEntity next = service.run(Trigger.SCHEDULE, false).block(WAIT);
+
+        assertThat(next.getOutcome()).isEqualTo(Outcome.SUCCEEDED);
+        assertThat(next.getPrintingsFile()).isEqualTo("2026-11-19T09:00:00+00:00");
     }
 
     @Test
@@ -286,6 +318,7 @@ class SyncServiceTest {
         assertThat(details(after))
                 .containsEntry("trigger", Trigger.MANUAL)
                 .containsEntry("cardsFile", "2026-11-19T09:00:00+00:00")
+                .containsEntry("printingsFile", "2026-11-19T09:00:00+00:00")
                 .containsEntry("cards", 1L)
                 .containsKey("lastSuccessEndedAt");
     }

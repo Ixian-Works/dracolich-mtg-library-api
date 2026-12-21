@@ -36,6 +36,13 @@ public class ArtPropertyEntity {
     private String cardId;
     @Field("set_id")
     private String setId;
+    // The set's code, lower-cased as Scryfall writes it, and the number inside the collector
+    // number (see CollectorNumbers), so a card's printings sort without looking up their sets.
+    // Null on printings imported before they existed, until the next sync.
+    @Field("set_code")
+    private String setCode;
+    @Field("collector_order")
+    private Integer collectorOrder;
     @Field("artist_ids")
     private Set<String> artistIds;
     // The artist's name as Scryfall credits it: the card's, or its first face's when only the faces

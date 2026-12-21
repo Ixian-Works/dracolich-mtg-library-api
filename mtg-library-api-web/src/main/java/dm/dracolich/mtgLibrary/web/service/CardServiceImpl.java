@@ -191,23 +191,43 @@ public class CardServiceImpl implements CardService {
                 .or(() -> matches.stream().findFirst());
     }
 
+    /**
+     * The card with its default printing's art (Ixian-Works/dracolich-mtg-library-api#12). A card
+     * imported before cards had a default printing takes the cheapest of its printings, as every
+     * card did then, until the next import gives it one.
+     */
     private Mono<CardDto> withDefaultArt(CardEntity card) {
+        if (card.getDefaultPrintingId() != null) {
+            return artRepo.findByScryfallId(card.getDefaultPrintingId())
+                    .map(art -> toDto(card, List.of(art)))
+                    .defaultIfEmpty(mapper.entityToDto(card));
+        }
         return artRepo.findByCardId(card.getId())
                 .collectList()
                 .map(arts -> toDto(card, arts));
     }
 
-    /** A page of cards with their art, from one query for all of the page's art. */
+    /** A page of cards with their art: one query for the default printings, and one for any card without one. */
     private Mono<List<CardDto>> withDefaultArt(List<CardEntity> cards) {
         if (cards.isEmpty()) {
             return Mono.just(List.of());
         }
-        List<String> ids = cards.stream().map(CardEntity::getId).toList();
-        return artRepo.findByCardIdIn(ids)
-                .collectMultimap(ArtPropertyEntity::getCardId)
-                .map(artByCard -> cards.stream()
-                        .map(card -> toDto(card, List.copyOf(artByCard.getOrDefault(card.getId(), List.of()))))
-                        .toList());
+        List<String> defaults = cards.stream().map(CardEntity::getDefaultPrintingId).filter(Objects::nonNull).toList();
+        List<String> withoutDefault = cards.stream().filter(card -> card.getDefaultPrintingId() == null)
+                .map(CardEntity::getId).toList();
+        Mono<Map<String, ArtPropertyEntity>> defaultArt = defaults.isEmpty() ? Mono.just(Map.of())
+                : artRepo.findByScryfallIdIn(defaults).collectMap(ArtPropertyEntity::getScryfallId);
+        Mono<Map<String, java.util.Collection<ArtPropertyEntity>>> anyArt = withoutDefault.isEmpty() ? Mono.just(Map.of())
+                : artRepo.findByCardIdIn(withoutDefault).collectMultimap(ArtPropertyEntity::getCardId);
+        return Mono.zip(defaultArt, anyArt).map(found -> cards.stream()
+                .map(card -> {
+                    if (card.getDefaultPrintingId() != null) {
+                        ArtPropertyEntity art = found.getT1().get(card.getDefaultPrintingId());
+                        return toDto(card, art != null ? List.of(art) : List.of());
+                    }
+                    return toDto(card, List.copyOf(found.getT2().getOrDefault(card.getId(), List.of())));
+                })
+                .toList());
     }
 
     private CardDto toDto(CardEntity card, List<ArtPropertyEntity> arts) {
@@ -218,7 +238,11 @@ public class CardServiceImpl implements CardService {
         return mapper.entityToDtoWithArt(card, chosenDto);
     }
 
-    /** The cheapest printing, or the first when none has a price. */
+    /**
+     * The art of a card that has no default printing yet, imported before cards had one: the
+     * cheapest printing, or the first when none has a price. A card with a default passes only that
+     * printing here.
+     */
     static ArtPropertyEntity chooseArt(List<ArtPropertyEntity> arts) {
         return arts.stream()
                 .min(Comparator.comparing(CardServiceImpl::cheapestPrice,

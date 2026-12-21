@@ -28,6 +28,7 @@ public class SyncInfoContributor implements InfoContributor {
             detail.put("lastSuccessEndedAt", last.getEndedAt());
             detail.put("trigger", last.getTrigger());
             detail.put("cardsFile", last.getCardsFile());
+            detail.put("printingsFile", last.getPrintingsFile());
             detail.put("rulingsFile", last.getRulingsFile());
             detail.put("cards", last.getCards());
             detail.put("rulings", last.getRulings());

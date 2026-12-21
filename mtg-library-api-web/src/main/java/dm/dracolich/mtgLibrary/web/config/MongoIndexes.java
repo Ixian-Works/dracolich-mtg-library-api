@@ -59,6 +59,12 @@ public class MongoIndexes {
                 new Index().on("set_code", Sort.Direction.ASC).on("collector_order", Sort.Direction.ASC)
                         .on("collector_number", Sort.Direction.ASC).on("_id", Sort.Direction.ASC)
                         .named("idx_set_collector_number")),
+                ArtPropertyEntity.class, List.of(
+                // A card's printings newest first (GET /cards/{id}/printings).
+                new Index().on("card_id", Sort.Direction.ASC).on("release_date", Sort.Direction.DESC)
+                        .on("set_code", Sort.Direction.ASC).on("collector_order", Sort.Direction.ASC)
+                        .on("collector_number", Sort.Direction.ASC).on("_id", Sort.Direction.ASC)
+                        .named("idx_card_printings")),
                 CollectionSetEntity.class, List.of(
                 // Set search newest first, the default, and by name.
                 new Index().on("release_date", Sort.Direction.DESC).on("_id", Sort.Direction.ASC)
