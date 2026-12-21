@@ -53,11 +53,23 @@ public class ScryfallSeeder {
      * One full import from Scryfall: sets, symbols, cards, then rulings. Only one runs at a time in
      * this process; a second caller gets an {@code IllegalStateException}. Across replicas,
      * {@link SyncService} holds a lock in MongoDB around it.
+     *
+     * <p>The flag is taken when the import is subscribed to. It is given back once, before the caller
+     * hears that the import ended, failed or was cancelled, so a caller may start another straight
+     * away (Ixian-Works/dracolich-mtg-library-api#45).
      */
     public Mono<SyncCounts> sync() {
+        return Mono.using(this::takeFlag, flag -> importEverything(), flag -> flag.set(false));
+    }
+
+    private AtomicBoolean takeFlag() {
         if (!syncing.compareAndSet(false, true)) {
-            return Mono.error(new AlreadyRunningException());
+            throw new AlreadyRunningException();
         }
+        return syncing;
+    }
+
+    private Mono<SyncCounts> importEverything() {
         log.info("Starting Scryfall sync...");
         AtomicLong sets = new AtomicLong();
         AtomicLong symbols = new AtomicLong();
@@ -69,8 +81,7 @@ public class ScryfallSeeder {
                 .then(seedCards(cards, gone))
                 .then(seedRulings().doOnNext(rulings::set))
                 .then(Mono.fromSupplier(() -> new SyncCounts(sets.get(), symbols.get(), cards.get(), rulings.get(), gone.get())))
-                .doOnSuccess(v -> log.info("Sync complete."))
-                .doFinally(signal -> syncing.set(false));
+                .doOnSuccess(v -> log.info("Sync complete."));
     }
 
     /** A sync was asked for while another runs in this process. */

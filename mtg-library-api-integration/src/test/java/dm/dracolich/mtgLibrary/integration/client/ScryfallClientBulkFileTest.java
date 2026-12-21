@@ -223,10 +223,10 @@ class ScryfallClientBulkFileTest {
                 .thenCancel()
                 .verify(Duration.ofSeconds(10));
 
-        // Cancelled, the reader stops: nothing more is parsed.
-        int atCancel = Counted.PARSED.get();
-        Thread.sleep(500);
-        assertThat(Counted.PARSED.get()).isEqualTo(atCancel).isLessThan(MANY);
+        // Cancelled, the reader ends. It parsed the ten asked for and at most the one it was holding.
+        for (int i = 0; i < 100 && !client.readers.isEmpty(); i++) Thread.sleep(50);
+        assertThat(client.readers).isEmpty();
+        assertThat(Counted.PARSED.get()).isBetween(10, 11);
     }
 
     @Test

@@ -295,6 +295,63 @@ class SyncServiceTest {
     }
 
     @Test
+    void aSyncStartedAsTheLastOneEndsIsNotRefused() {
+        // The second starts on the first's result, the earliest moment a caller knows it has ended.
+        Mono<SyncCounts> twice = seeder.sync().flatMap(first -> seeder.sync());
+
+        assertThat(twice.block(WAIT)).isNotNull();
+        verify(scryfall, times(2)).getSets();
+        assertThat(seeder.isSyncing()).isFalse();
+    }
+
+    @Test
+    void aSyncStartedAsTheLastOneFailsIsNotRefused() {
+        when(scryfall.getSets())
+                .thenReturn(Mono.error(new IllegalArgumentException("Scryfall is away")))
+                .thenAnswer(i -> Mono.just(new ScryfallListDto<>("list", false, null, null, List.copyOf(sets))));
+
+        Mono<SyncCounts> again = seeder.sync().onErrorResume(IllegalArgumentException.class, e -> seeder.sync());
+
+        assertThat(again.block(WAIT)).isNotNull();
+        verify(scryfall, times(2)).getSets();
+    }
+
+    @Test
+    void aCancelledSyncLetsTheNextOneStart() {
+        when(scryfall.getSets()).thenReturn(Mono.never())
+                .thenAnswer(i -> Mono.just(new ScryfallListDto<>("list", false, null, null, List.copyOf(sets))));
+
+        seeder.sync().subscribe().dispose();
+
+        assertThat(seeder.isSyncing()).isFalse();
+        assertThat(seeder.sync().block(WAIT)).isNotNull();
+    }
+
+    @Test
+    void cancellingASyncThatHasEndedDoesntLetASecondStartBesideARunningOne() {
+        Sinks.One<ScryfallRulingDto> gate = Sinks.one();
+        AtomicReference<org.reactivestreams.Subscription> firstRun = new AtomicReference<>();
+        seeder.sync().doOnSubscribe(firstRun::set).block(WAIT);
+        rulings.set(gate.asMono().flux());
+        var second = seeder.sync().toFuture();
+        await().atMost(WAIT).until(seeder::isSyncing);
+
+        firstRun.get().cancel();
+
+        assertThat(seeder.isSyncing()).isTrue();
+        gate.tryEmitValue(ruling("o-bolt", "x"));
+        second.join();
+    }
+
+    @Test
+    void aSyncNobodySubscribesToHoldsNothing() {
+        seeder.sync();
+
+        assertThat(seeder.isSyncing()).isFalse();
+        assertThat(seeder.sync().block(WAIT)).isNotNull();
+    }
+
+    @Test
     void cardsScryfallNoLongerHasAreCountedAndKept() {
         template.insert(CardEntity.builder().oracleId("o-gone").name("Removed Card").build()).block(WAIT);
 
